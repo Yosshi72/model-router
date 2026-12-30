@@ -78,3 +78,68 @@ class RoutingTests(unittest.TestCase):
             self.assertIn("[debug]", str(log.call_args_list))
             popen.assert_not_called()
             run.assert_not_called()
+
+
+GIT_REPORT = """このようなエラーが出た．原因を分析して．
+
+   hint: You have divergent branches and need to specify how to reconcile them.
+   hint: You can do so by running one of the following commands sometime before
+   hint: your next pull:
+   hint:
+   hint:   git config pull.rebase false  # merge
+   hint:   git config pull.rebase true   # rebase
+   hint:   git config pull.ff only       # fast-forward only
+   hint:
+   hint: You can replace "git config" with "git config --global" to set a default
+   hint: preference for all repositories. You can also pass --rebase, --no-rebase,
+   hint: or --ff-only on the command line to override the configured default per
+   hint: invocation.
+   fatal: Need to specify how to reconcile divergent branches.
+   user@host social-downloader %"""
+
+
+def test_git_diagnosis_preserves_prompt():
+    assert classify(GIT_REPORT).rule == "diagnosis"
+    assert classify(GIT_REPORT, explicit="light").profile == "light"
+    with patch("model_router.cli.subprocess.run") as run:
+        run.return_value.returncode = 0
+        assert cli.main(["run", GIT_REPORT]) == 0
+        args = run.call_args.args[0]
+        assert args[-1] == GIT_REPORT
+        assert 'model_reasoning_effort="medium"' in args
+
+
+def test_diagnosis_and_recurrence():
+    for prompt in ("エラーが出た", "エラーが起きた", "エラーが表示された", "エラーが出ました",
+                   "原因を分析して", "原因を調査して", "原因を特定して", "エラーログを解析して",
+                   "git pull でエラーが出る", "Analyze this error"):
+        assert classify(prompt).profile == "standard", prompt
+    for prompt in ("修正したが同じエラーが出る", "エラーがまた再発した", "まだ直らない", "再発したバグを直して", "エラーが直りません",
+                   "エラーが断続的に発生する", "エラーの根本原因を調査して", "認証の原因を分析して"):
+        assert classify(prompt).profile == "deep", prompt
+
+
+def test_error_markers_and_quoted_material():
+    for line in ("fatal: git", "Traceback (most recent call last):", "Exception: security",
+                 "ERROR: README", "[ERROR] 認証", "Segmentation fault", "Permission denied",
+                 "ModuleNotFoundError: security", "TypeError: README", "ValueError: git",
+                 "2026-12-30 10:11:12 [ERROR] security"):
+        assert classify(line).profile == "standard", line
+        assert classify(line + "\nこの意味を簡単に説明して").profile == "light", line
+    trace = 'Traceback (most recent call last):\n  File "security.py", line 3\n    security()\nTypeError: git'
+    assert classify(trace + "\nこれを直して").profile == "standard"
+    assert classify(trace + "\n認証機能を修正して").profile == "deep"
+    assert classify("ボタンを追加して\n```python\n# 認証 README\n```").profile == "standard"
+    assert classify("> security\nREADMEの誤字を修正して").profile == "light"
+    assert classify("こんにちは\n[ERROR] security").reply == ""
+
+
+def test_goal_and_development_wording():
+    for prompt in ("mrのzsh completionを作成して", "アプリを開発して", "UIを改善して",
+                   "ルーターを改良して", "Linuxにも対応して", "ボタンを追加して",
+                   "/goal phase1を進めて", "/goal v0.18.0まですべて実装してほしい"):
+        assert classify(prompt).profile == "standard", prompt
+    assert classify("/goal 認証基盤を再設計して").profile == "deep"
+    for prompt in ("READMEを作成して", "コマンドを作成して", "エラーの意味を教えて",
+                   "エラーの意味を簡単に説明して", "/goal READMEの誤字を修正して"):
+        assert classify(prompt).profile == "light", prompt

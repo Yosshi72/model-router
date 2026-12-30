@@ -33,6 +33,47 @@ FOLLOW = re.compile(
     r"(?:続けて|続きをお願い|続行して|そのまま進めて|それを?実装して|それを?お願い)(?:ください|します)?"
     r"|(?:please )?(?:continue|go on|keep going|do it|implement (?:it|that))(?: please)?"
 )
+# Ignore quoted material for classification only. Keep an error signal even
+# when the request follows a traceback or the entire log is fenced.
+ERROR_LINE = re.compile(
+    r"^(?:fatal:|error:|\[error\]|traceback \(most recent call last\):|"
+    r"(?:[\w.]+\.)?(?:\w*error|\w*exception):|segmentation fault\b|permission denied\b|"
+    r"exit [1-9]\d*\b|エラー:)|^.{1,100}: permission denied$"
+)
+REFERENCE_LINE = re.compile(
+    r"^(?:hint:|warning:|\[(?:info|debug|warn|warning|trace)\]|file \".*\", line \d+|"
+    r"at \S+ \(|\$ |% |\S+@\S+ .{0,120}[%$] |(?:ログ|参考資料|出力|log|output):$)"
+)
+TIMESTAMP = re.compile(r"^\[?\d{4}-\d\d-\d\d[ t]\d\d:\d\d:\d\d[.,\d+z:-]*\]?\s*")
+
+
+def request_text(text):
+    lines = []
+    fence = ""
+    error_log = False
+    traceback = False
+    for raw in text.splitlines():
+        line = re.sub(r"\x1b\[[0-9;]*m", "", raw).strip()
+        if fence and line.startswith(fence):
+            fence = ""
+            continue
+        if not fence and line.startswith(("```", "~~~")):
+            fence = line[:3]
+            continue
+        content = TIMESTAMP.sub("", line)
+        if ERROR_LINE.search(content):
+            error_log = True
+            traceback = content.startswith("traceback ")
+            continue
+        if fence or not line or REFERENCE_LINE.match(content) or line.startswith("> "):
+            continue
+        if traceback and raw[:1].isspace():
+            continue
+        traceback = False
+        lines.append(line)
+    return "\n".join(lines), error_log
+
+
 # Order matters: a request for a definition differs from a request to perform the work.
 RULES = [
     ("light", "definition", "用語・一般知識",
@@ -45,6 +86,11 @@ RULES = [
      r"(?:db|データ|database|postgres|sqlite|mysql).{0,60}移行|マイグレーション|\bmigrat(?:e|ing|ions?)\b|data transfer"),
     ("deep", "analysis", "根本原因・難解な障害",
      r"(?:エラー|不具合|バグ)(?:が|は)?(?:まだ)?(?:未解決|解決されていない|解決していない|直っていない|再発)|"
+     r"(?:同じ|同様の|未解決の|再発した|再び|また|再度)(?:エラー|不具合|バグ)|"
+     r"(?:まだ|依然として)(?:直らない|直りません|直っていない|解決しない|解決していない|解決していません)|"
+     r"(?:エラー|不具合|バグ).{0,15}(?:直らない|直りません|解消されない|解決しない|解決していません|繰り返|何度も|断続的|再発)|"
+     r"(?:修正|直し).{0,12}(?:のに|ても|たが|たけど).{0,15}(?:エラー|不具合|バグ)|"
+     r"\b(?:recurring|unresolved|same) (?:error|bug|failure)\b|"
      r"根本原因|障害|(?:複雑|難解|再現困難|断続的).{0,30}(?:バグ|不具合|エラー)|"
      r"root[ -]cause|(?:complex|intermittent|elusive|hard.to.reproduce).{0,40}(?:bug|failure|issue|crash)|outage|deadlock|デッドロック"),
     ("deep", "architecture", "広範な設計変更",
@@ -54,6 +100,11 @@ RULES = [
      r"^(?:how (?:does|do) .{1,60} work|why (?:do|does) .{1,65}|.{1,40}(?:ってどういう意味|の意味を教えて|とは何|の仕組みを教えて))[?。!]*$"),
     ("deep", "security", "認証・セキュリティ",
      r"認証|セキュリティ|脆弱性|\b(?:authentication|security|vulnerabilit(?:y|ies))\b"),
+    ("standard", "diagnosis", "原因調査・エラー解析",
+     r"原因(?:を|の|が|は)?(?:分析|解析|調査|特定|究明|調べ|探|突き止め)|"
+     r"(?:エラー|ログ|不具合|失敗)(?:ログ)?(?:を|の)?(?:分析|解析|調査|調べ)|"
+     r"エラー(?:に(?:なる|なった)|が?(?:出る|出た|出ました|出てい|起きた|起きました|起こった|発生|表示され|生じ)|を?(?:解決|修正|直し))|"
+     r"\b(?:analy[sz]e|diagnose|investigate|troubleshoot)\b.{0,40}\b(?:error|failure|cause|logs?)\b"),
     ("light", "command", "コマンド生成",
      r"コマンド(?:を|が)?(?:教|生成|作|出|知)|(?:generate|show|give|write).{0,35}command|^git\s+(?:push|status|pull|commit|add|log)(?![a-z])"),
     ("light", "documentation", "README・誤字修正",
@@ -61,10 +112,11 @@ RULES = [
     ("light", "simple", "簡単な説明",
      r"^(?:please )?explain (?!.*(?:and fix|and implement))|^(?!.*(?:追加|実装|修正して)).{1,60}説明して(?:ください)?[?。!]*$"),
     ("standard", "development", "機能追加・テスト・修正",
-     r"エラー(?:に(?:なる|なった)|が(?:出る|発生)|を?(?:解決|修正|直し))|"
-     r"(?s:(?:エラー|\[error\]|\bexit\s+[1-9]\d*\b).*(?:解決して|修正して|直して))|"
      r"crud|テスト|機能.{0,8}追加|追加.{0,8}機能|実装|バグ|不具合|設計変更|"
      r"\b(?:tests?|testing|implement(?:ation)?|bugs?|bugfix|fix|debug|(?:add|build|create|develop) .{0,35}(?:features?|support|functionality|endpoint|api|button|export))\b"),
+    ("standard", "change", "作成・開発・改善の依頼",
+     r"^(?!.*(?:readme|誤字|脱字|文言|ドキュメント|コマンド|説明文)).*"
+     r"(?:作成|開発|改良|改善|対応|追加|修正|変更|拡張)(?:を?し(?:て|たい|よう|ろ)|を?お願い|する|ください|[。.!]*$)"),
     ("light", "documents", "文書・説明・コマンド",
      r"誤字|脱字|readme|説明|軽微|文言|typo|コマンド|\b(?:explain|summari[sz]e|commands?|git)\b"),
     ("light", "question", "一般質問・アイデア",
@@ -103,10 +155,21 @@ def classify(prompt, explicit=None, default="light", project=None, previous=None
             profile = "standard"
         reason = f"直前の作業（{previous}）を参照" if previous else "参照先なし・指示内容で判定"
         return Decision(profile, "followup", reason)
+    text, error_log = request_text(text)
+    goal = re.match(r"^/goal(?:\s+|$)", text)
+    if goal:
+        text = text[goal.end():]
     text = re.sub(r"(?<=[ぁ-鿿])\s+|\s+(?=[ぁ-鿿])", "", text)
+    investigate = error_log and not re.search(r"意味|説明|とは|コマンドを教|explain|meaning", text)
     for profile, rule, reason, pattern in RULES:
+        if investigate and rule in ("command", "documents", "question"):
+            continue
         if re.search(pattern, text):
             return Decision(profile, rule, reason)
+    if error_log:
+        return Decision("standard", "error_log", "エラーログの調査")
+    if goal:
+        return Decision("standard", "goal", "目標に基づく作業依頼")
     preferred = project or default
     source = "プロジェクト" if project else "共通"
     if preferred == "deep":

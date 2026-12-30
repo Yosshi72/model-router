@@ -1,4 +1,7 @@
 # ChatGPTからの引き継ぎ
+## v0.24.0
+Git 分岐エラーの原因分析を light [documents] から standard [diagnosis] に修正し、social-downloader で mr plan --debug の medium 判定を確認。再発・未解決、開発指示、/goal とログ分離のテストを追加。pytest 148件・69サブテスト、uv lock --offline --check、mr --version が成功。実アカウントへの送信なし。ログ形式はルールで判別するため、同じ行に依頼とログが混在する場合や独自形式には誤判定の余地がある。
+
 ## v0.23.0
 mr completion zsh と shell/_mr を追加。パッケージ内の model_router/completions/_mr を共用する。zsh 標準の myrepos 補完と名前が重なるため compinit 後の登録を推奨。macOS の zsh 5.9 で実際の Tab 入力を疑似端末から確認。オフラインの pytest 144件・69サブテスト、uv lock --check、mr --version が成功。Linux での手動確認は未実施。ユーザーのシェル設定は変更していない。
 
