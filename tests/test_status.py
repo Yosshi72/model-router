@@ -52,3 +52,35 @@ def test_width_with_extras():
         line = status_line(width, "入力待ち", "project", "再開", "mock", "主枠", parts)
         assert wcswidth(line) <= width
     assert all(part in line for part in parts)
+
+
+def test_recovery_ignores_live_and_other_projects():
+    from model_router.status import abandoned, remember_thread, registry
+
+    with live_chat():
+        remember_thread("running")
+        with registry() as db:
+            db.execute("INSERT INTO recovery VALUES('/other', 'other', 0, 1)")
+        assert abandoned() is None
+        with patch("model_router.status.os.kill", side_effect=ProcessLookupError):
+            assert abandoned()["thread"] == "running"
+    assert abandoned() is None
+
+
+def test_abrupt_process_exit():
+    import subprocess
+    import sys
+    from model_router.status import abandoned, dismiss
+
+    child = """
+import os
+from model_router.status import live_chat, remember_thread
+with live_chat():
+    remember_thread("interrupted")
+    os._exit(7)
+"""
+    assert subprocess.run([sys.executable, "-c", child]).returncode == 7
+    row = abandoned()
+    assert row["thread"] == "interrupted"
+    dismiss(row)
+    assert abandoned() is None

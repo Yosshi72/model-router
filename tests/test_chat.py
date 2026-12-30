@@ -156,6 +156,71 @@ class ChatTests(unittest.TestCase):
         sent = self.run_chat(["/new", "/resume", "q", "README", "/exit"])
         self.assertEqual(sent[-1]["params"]["threadId"], "same")
 
+    @patch("model_router.chat.handover_files", side_effect=[{}, {"docs/HANDOVER.md": (10, 50)}])
+    def test_confirmed_migration(self, files):
+        self.resumed_thread()
+        self.turn(4)
+        self.messages.append({"id": 5, "result": {"thread": {"id": "new"}, "modelProvider": "openai",
+                                                  "model": "base"}})
+        self.turn(6)
+        for message in self.messages[-2:]:
+            message["params"]["threadId"] = "new"
+        sent = self.run_chat(["/migrate", "y", "y", "/exit"], "--resume", "same")
+        self.assertEqual(sent[-1]["params"]["threadId"], "new")
+        self.assertIn("AGENTS.md", sent[-1]["params"]["input"][0]["text"])
+
+    def test_migrate_requires_changed_file(self):
+        self.resumed_thread()
+        self.turn(4)
+        sent = self.run_chat(["/migrate", "y", "/exit"], "--resume", "same")
+        self.assertNotIn("thread/start", [m["method"] for m in sent])
+        self.assertIn("現在の会話を維持", self.output.getvalue())
+
+    def test_last_skips_active_and_checks_before_resume(self):
+        self.resumed_thread()
+        item = self.messages[1]["result"]["thread"]
+        for msg in self.messages[1:]:
+            msg["id"] += 1
+        self.messages.insert(1, {"id": 2, "result": {"data": [
+            dict(item, id="busy", status={"type": "active"}), dict(item, cwd="/other"), item]}})
+        sent = self.run_chat(["/exit"], "--last")
+        self.assertEqual([m["method"] for m in sent[2:]], ["thread/list", "thread/read", "thread/resume"])
+        self.assertEqual(sent[-1]["params"]["threadId"], "same")
+
+    def test_last_rejects_arguments(self):
+        for option in ["--resume", "--dry-run", "--native", "README"]:
+            with self.assertRaises(SystemExit):
+                cli.main(["chat", "--last", option])
+        self.proc.assert_not_called()
+
+    @patch("model_router.chat.show_tree")
+    def test_recovery_never_resends(self, tree):
+        from model_router.status import abandoned, registry
+        with registry() as db:
+            db.execute("INSERT INTO recovery VALUES(?,?,0,1)", (str(Path.cwd()), "same"))
+        self.resumed_thread()
+        sent = self.run_chat(["1", "/exit"])
+        tree.assert_called_once()
+        self.assertEqual(sent[-1]["method"], "thread/resume")
+        self.assertIsNone(abandoned())
+
+    def test_lost_server_keeps_recovery_marker(self):
+        from model_router.status import abandoned
+        self.messages.append({"id": 3, "result": {"turn": {"id": "3"}}})
+        self.run_chat(["テスト"], code=1)
+        self.assertEqual(abandoned()["thread"], "same")
+
+    def test_auto_eco_cli_recovers(self):
+        self.messages.append({"id": 3, "result": {"rateLimits": {"primary": {"usedPercent": 65}}}})
+        self.turn(4)
+        self.messages.append({"id": 5, "result": {"rateLimits": {"primary": {"usedPercent": 10}}}})
+        self.turn(6)
+        with patch.object(cli, "load_config", return_value=("standard", {})):
+            sent = self.run_chat(["xyz", "xyz", "/exit"], "--auto-eco")
+        self.assertEqual([m["params"]["effort"] for m in sent if m["method"] == "turn/start"],
+                         ["low", "medium"])
+        self.assertIn("通常モードに戻しました", self.output.getvalue())
+
     def test_three_turns(self):
         for i in range(3, 6):
             self.turn(i)

@@ -18,7 +18,15 @@ model = "gpt-6.3-astra"
 reasoning = "high"
 
 [budget]
+auto_eco = false
 enabled = false
 economy_threshold = 30
 critical_threshold = 10
 confirm_deep = true
+
+[context]
+auto_compact = false
+warn_threshold = 60
+compact_threshold = 75
+handover_threshold = 85
+new_threshold = 90

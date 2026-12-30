@@ -25,8 +25,8 @@ from .display import enabled, fit, shorten, visible
 HELP = """Enter 送信   Alt+Enter 改行   ↑↓ 行移動・履歴   Ctrl+C 中断
 Ctrl+A/E 行頭・行末   Ctrl+B/F 左右   Ctrl+W 単語削除   Ctrl+U/K 行頭・行末まで削除
 /new 新規会話   /resume 履歴から再開   /retry deep で再調査
-/history 実行履歴   /usage 使用量   /eco 節約切替   /status 稼働状況
-/context 使用状況   /compact 圧縮   /summary 要約   /handover 引き継ぎ
+/history 実行履歴   /usage 使用量   /eco 節約切替   /eco auto 自動節約   /status 稼働状況
+/context 使用状況   /compact 圧縮   /summary 要約   /handover 引き継ぎ   /migrate 新規会話へ引き継ぎ
 /diff Git差分   /model [auto|light|standard|deep]   /clear 画面消去
 /paste 複数行を Ctrl+D で送信   /tools 直近の操作   /exit /quit 終了"""
 

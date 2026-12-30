@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .display import style
 from .history import history, track, PERIODS
+from .context import DEFAULT_CONTEXT
 from .usage import DEFAULT_BUDGET
 from .routing import Decision, classify, choose, resolve
 
@@ -29,9 +30,19 @@ def valid_model(model):
     )
 
 
-def load_config(path, *, project=False, budget=None):
+def load_config(path, *, project=False, budget=None, context=None):
     with path.open("rb") as stream:
         config = tomllib.load(stream)
+    if context is not None:
+        values = config.get("context", {})
+        if not isinstance(values, dict) or any(
+                k not in DEFAULT_CONTEXT or type(v) is not type(DEFAULT_CONTEXT[k])
+                for k, v in values.items()):
+            raise ConfigError("context の項目または型が不正です")
+        context.update(values)
+        if not (0 < context["warn_threshold"] < context["compact_threshold"]
+                < context["handover_threshold"] < context["new_threshold"] <= 100):
+            raise ConfigError("context のしきい値は 1〜100 の昇順で指定してください")
     if budget is not None:
         values = config.get("budget", {})
         if not isinstance(values, dict) or any(
@@ -64,7 +75,9 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=load_version())
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("status").add_argument("--watch", action="store_true")
-    commands.add_parser("usage").add_argument("--period", choices=PERIODS, default="5h")
+    usage = commands.add_parser("usage")
+    usage.add_argument("--watch", action="store_true", help="60秒間隔で監視し回復時に通知")
+    usage.add_argument("--period", choices=PERIODS, default="5h")
     commands.add_parser("history").add_argument("--limit", type=int, default=20)
     for name in ("plan", "run", "chat", "doctor"):
         command = commands.add_parser(name, allow_abbrev=False)
@@ -75,9 +88,13 @@ def main(argv=None):
             command.add_argument("--debug", action="store_true", help="判定経路を表示")
             command.add_argument("--local", action="store_true", help="挨拶と感謝にローカルで応答")
             if name == "chat":
-                command.add_argument("--eco", action="store_true", help="公式残量に応じて節約")
+                eco = command.add_mutually_exclusive_group()
+                eco.add_argument("--auto-eco", action="store_true", help="消費予測と残量に応じて自動節約")
+                eco.add_argument("--eco", action="store_true", help="公式残量に応じて節約")
                 command.add_argument("--native", action="store_true", help="Codex 純正画面で起動時のみ選択")
-                command.add_argument("--resume", nargs="?", const=True, metavar="THREAD_ID",
+                resume = command.add_mutually_exclusive_group()
+                resume.add_argument("--last", action="store_true", help="同じ作業場所の最新の再開可能な会話を開く")
+                resume.add_argument("--resume", nargs="?", const=True, metavar="THREAD_ID",
                                      help="保存された会話を再開（ID 省略時は履歴から選択）")
                 command.add_argument("prompt", nargs="?", help="起動時に分類して送る依頼（省略可）")
             else:
@@ -94,7 +111,13 @@ def main(argv=None):
                 return status(args.watch)
             if args.command == "usage":
                 import os
-                from .chat import show_usage
+                from .chat import show_usage, watch_usage
+                if args.watch:
+                    from contextlib import nullcontext
+                    from .slack import SlackNotifier
+                    slack = SlackNotifier.from_env()
+                    with slack or nullcontext():
+                        return watch_usage(load_version(), args.period, slack)
                 os.environ.pop("MR_SLACK_WEBHOOK_URL", None)
                 show_usage(load_version(), period=args.period)
             else:
@@ -103,8 +126,10 @@ def main(argv=None):
         except (sqlite3.Error, OSError):
             print("履歴を取得できません", file=sys.stderr)
             return 1
-    if args.command == "chat" and args.eco and (args.native or args.dry_run):
+    if args.command == "chat" and (args.eco or args.auto_eco) and (args.native or args.dry_run):
         parser.error("--eco は通常の chat で使用してください")
+    if args.command == "chat" and args.last and (args.native or args.dry_run or args.prompt is not None):
+        parser.error("--last は --native、--dry-run、起動時の依頼と併用できません")
     if args.command == "chat" and args.resume is not None:
         if args.resume is not True and (not args.resume or any(
                 c.isspace() or not c.isprintable() for c in args.resume)):
@@ -118,12 +143,13 @@ def main(argv=None):
         path = ROOT / "config.example.toml"
     try:
         budget = DEFAULT_BUDGET.copy()
-        default, profiles = load_config(path, budget=budget)
+        context = DEFAULT_CONTEXT.copy()
+        default, profiles = load_config(path, budget=budget, context=context)
         project_default = None
         local = Path.cwd() / ".model-router.toml"
         use_project = args.config is None and local.exists()
         if use_project:
-            project_default, overrides = load_config(local, project=True, budget=budget)
+            project_default, overrides = load_config(local, project=True, budget=budget, context=context)
             for name, values in overrides.items():
                 profiles.setdefault(name, {}).update(values)
         if args.command == "doctor":
@@ -212,13 +238,15 @@ def main(argv=None):
         if args.command == "chat" and not args.native and not args.dry_run:
             from contextlib import nullcontext
 
-            from .chat import interact
+            from .chat import LAST, interact
             from .slack import SlackNotifier
 
-            budget["enabled"] |= args.eco
+            budget["auto_eco"] = args.auto_eco or (budget["auto_eco"] and not args.eco)
+            budget["enabled"] = (budget["enabled"] or args.eco) and not budget["auto_eco"]
             slack = SlackNotifier.from_env()
             with slack or nullcontext():
-                return interact(args.prompt, route, confirm, load_version(), args.resume, slack, budget, model_command)
+                return interact(args.prompt, route, confirm, load_version(), LAST if args.last else args.resume,
+                                slack, budget, model_command, context)
 
         settings = route(args.prompt or "")
         if args.command == "plan" or args.dry_run:

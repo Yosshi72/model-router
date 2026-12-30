@@ -18,14 +18,37 @@ def registry():
     with database() as db:
         db.execute("""CREATE TABLE IF NOT EXISTS sessions(
             pid INTEGER PRIMARY KEY, project TEXT, state TEXT, profile TEXT, updated REAL)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS recovery(
+            project TEXT, thread TEXT, pid INTEGER, updated REAL,
+            PRIMARY KEY(project, thread))""")
         yield db
 
 
 class SessionState:
     def __init__(self):
         self.pid = os.getpid()
+        self.thread = None
+        self.disconnected = False
         self.profile = ""
         self.state = "入力待ち"
+
+    def attach(self, thread):
+        try:
+            project = str(Path.cwd())
+            with registry() as db:
+                if self.thread:
+                    if self.disconnected:
+                        db.execute("UPDATE recovery SET pid=0 WHERE project=? AND thread=? AND pid=?",
+                                   (project, self.thread, self.pid))
+                    else:
+                        db.execute("DELETE FROM recovery WHERE project=? AND thread=? AND pid=?",
+                                   (project, self.thread, self.pid))
+                if thread:
+                    db.execute("INSERT OR REPLACE INTO recovery VALUES(?,?,?,?)",
+                               (project, thread, self.pid, time.time()))
+            self.thread = thread
+        except (sqlite3.Error, OSError, UnicodeError):
+            pass
 
     def set(self, state, profile=None):
         self.state = state
@@ -36,6 +59,9 @@ class SessionState:
                 if state is None:
                     db.execute("DELETE FROM sessions WHERE pid=?", (self.pid,))
                 else:
+                    if self.thread:
+                        db.execute("UPDATE recovery SET updated=? WHERE project=? AND thread=? AND pid=?",
+                                   (time.time(), str(Path.cwd()), self.thread, self.pid))
                     db.execute("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?)",
                                (self.pid, str(Path.cwd()), state, self.profile, time.time()))
         except (sqlite3.Error, OSError, UnicodeError):
@@ -50,6 +76,7 @@ def live_chat():
         session.set("入力待ち")
         yield session
     finally:
+        session.attach(None)
         _current.reset(token)
         session.set(None)
 
@@ -65,6 +92,44 @@ def waiting():
     finally:
         if session:
             session.set(before)
+
+
+def remember_thread(thread):
+    if session := _current.get():
+        session.attach(thread)
+
+
+def disconnected():
+    if session := _current.get():
+        session.disconnected = True
+
+
+def abandoned():
+    try:
+        with registry() as db:
+            rows = db.execute("SELECT * FROM recovery WHERE project=? ORDER BY updated DESC",
+                              (str(Path.cwd()),)).fetchall()
+        for row in rows:
+            if row["pid"] == 0:
+                return row
+            try:
+                os.kill(row["pid"], 0)
+            except ProcessLookupError:
+                return row
+            except PermissionError:
+                continue
+    except (sqlite3.Error, OSError, UnicodeError):
+        pass
+    return None
+
+
+def dismiss(row):
+    try:
+        with registry() as db:
+            db.execute("DELETE FROM recovery WHERE project=? AND thread=? AND pid=? AND updated=?",
+                       (row["project"], row["thread"], row["pid"], row["updated"]))
+    except (sqlite3.Error, OSError):
+        pass
 
 
 def snapshot():

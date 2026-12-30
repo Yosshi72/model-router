@@ -13,12 +13,17 @@ from pathlib import Path
 
 from .composer import Composer, HELP
 from .display import error, fit, markdown, style, user_block, visible, width
-from .status import live_chat, status, waiting
+from .status import live_chat, status, waiting, remember_thread, disconnected, abandoned, dismiss
+from .context import DEFAULT_CONTEXT, HINTS, handover_files, level
+from .forecast import observe
 from .git_info import show_tree, show_diff, branch_summary
 from .history import history, track, statistics
-from .usage import describe, DEFAULT_BUDGET, budget_action
+from .usage import describe, DEFAULT_BUDGET, budget_action, automatic_eco, RecoveryMonitor
 from .herdr import HerdrReporter
 from .tool_log import ToolLog, tool_info
+
+
+LAST = object()
 
 
 class ResumeCancelled(Exception):
@@ -101,7 +106,11 @@ class Server:
         self.process = process
         self.serial = 0
         self.limits = {}
+        self.forecasts = []
+        self.monitor = RecoveryMonitor()
+        self.connection_lost = False
         self.thread = None
+        self.pressure = 0
         self.tokens = {}
         self.turn_count = 0
         self.pending = []
@@ -118,6 +127,7 @@ class Server:
     def receive(self):
         line = self.process.stdout.readline()
         if not line:
+            self.connection_lost = True
             raise ChatError("App Server との接続が終了しました")
         return json.loads(line)
 
@@ -152,6 +162,10 @@ class Server:
             print(style("警告  " + message, "warning"), flush=True)
         elif method == "account/rateLimits/updated":
             limits = self.limits = p.get("rateLimits") or {}
+            if p.get("ordinaryUsageAllowed") is False:
+                limits = self.limits = dict(limits, unavailable=True)
+            self.forecasts = observe(limits)
+            self.monitor.update(limits, self.slack)
             if limits.get("rateLimitReachedType"):
                 error("使用制限に到達しました")
             primary = limits.get("primary")
@@ -175,8 +189,6 @@ class Server:
         if self.ui:
             self.ui.usage = "使用枠 不明"
         self.notice({"method": "account/rateLimits/updated", "params": result})
-        if result.get("ordinaryUsageAllowed") is False:
-            self.limits = dict(self.limits, unavailable=True)
         return self.limits
 
     def start(self, version, resume_id=None):
@@ -185,8 +197,8 @@ class Server:
 
     def open_thread(self, resume_id):
         cwd = str(Path.cwd())
-        if resume_id is True:
-            resume_id = self.choose_thread(cwd)
+        if resume_id is True or resume_id is LAST:
+            resume_id = self.choose_thread(cwd, latest=resume_id is LAST)
         if resume_id is None:
             info = self.request("thread/start", {"cwd": cwd})
         else:
@@ -199,6 +211,7 @@ class Server:
         if info["modelProvider"] != "openai":
             raise ChatError("既定の OpenAI プロバイダーのみ使用できます")
         thread = info["thread"]
+        self.pressure = 0
         self.tokens = {}
         self.turn_count = 0
         self.opened = time.monotonic()
@@ -212,6 +225,7 @@ class Server:
             self.ui.profile = self.ui.count = self.ui.context = ""
             self.ui.session = "再開" if resume_id else "接続中"
             self.ui.model = visible(self.model)
+        remember_thread(None if thread.get("ephemeral") else self.thread)
         if not thread.get("ephemeral"):
             print(style(f"スレッド ID: {visible(self.thread)}", "dim"), flush=True)
 
@@ -222,8 +236,19 @@ class Server:
             return f"Context 約{last/maximum:.0%} ({last}/{maximum})"
         return "Context 不明"
 
+    def advise_context(self, config):
+        previous = self.pressure
+        self.pressure = level(self.tokens, config)
+        if self.ui and self.pressure:
+            self.ui.context = "⚠ " + self.context().split(" (")[0]
+        if self.pressure > previous:
+            print(style(f"{self.context()}  {HINTS[self.pressure]}", "warning"))
+            return self.pressure == 2 and config["auto_compact"]
+        return False
+
     def compact(self):
         self.request("thread/compact/start", {"threadId": self.thread})
+        self.pressure = 0
         self.tokens = {}
         self.tools = ToolLog()
         self.changes.clear()
@@ -237,14 +262,15 @@ class Server:
             self.ui.context = self.context().split(" (")[0]
         print("会話を圧縮しました")
 
-    def choose_thread(self, cwd):
+    def choose_thread(self, cwd, latest=False):
         params = {
             "cwd": cwd, "modelProviders": ["openai"], "archived": False,
             "sourceKinds": ["appServer", "cli", "vscode", "exec"],
             "sortKey": "updated_at", "sortDirection": "desc", "limit": 10,
         }
         choices = {}
-        print("このディレクトリの会話履歴（更新順）")
+        if not latest:
+            print("このディレクトリの会話履歴（更新順）")
         while True:
             page = self.request("thread/list", params)
             for thread in page["data"]:
@@ -252,6 +278,8 @@ class Server:
                     self.check_resume(thread, thread["id"], cwd)
                 except ChatError:
                     continue
+                if latest:
+                    return thread["id"]
                 number = str(len(choices) + 1)
                 choices[number] = thread["id"]
                 title = thread.get("name") or thread.get("preview") or thread["id"]
@@ -507,10 +535,15 @@ def connection(ui=None, herdr=None, slack=None):
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
     )
     with process:
+        server = Server(process, ui, herdr, slack)
         try:
-            server = Server(process, ui, herdr, slack)
             yield server
+        except (BrokenPipeError, json.JSONDecodeError):
+            server.connection_lost = True
+            raise
         finally:
+            if server.thread and server.connection_lost:
+                disconnected()
             process.stdin.close()
             try:
                 process.wait(timeout=2)
@@ -538,18 +571,43 @@ def show_usage(version, server=None, period="5h"):
             with connection() as temporary:
                 temporary.initialize(version)
                 limits = temporary.read_limits()
+                server = temporary
     except (ChatError, OSError, KeyError, TypeError, ValueError):
         limits = {}
     print(describe(limits))
+    if limits:
+        for forecast in server.forecasts:
+            print(forecast.describe())
+        if not server.forecasts:
+            print("消費予測は不明です")
+    return limits
+
+
+def watch_usage(version, period, slack):
+    monitor = RecoveryMonitor()
+    try:
+        while True:
+            limits = show_usage(version, period=period)
+            monitor.update(limits, slack)
+            time.sleep(60)
+    except KeyboardInterrupt:
+        return 0
 
 
 def economy_check(server, budget, settings, slack):
-    if not budget["enabled"]:
+    if not (budget["enabled"] or budget["auto_eco"]):
         return "allow"
     try:
         limits = server.read_limits()
     except ChatError:
+        if server.connection_lost:
+            raise
         limits = {}
+    if budget["auto_eco"]:
+        active = automatic_eco(limits, server.forecasts if limits else [])
+        if active != budget.get("active", False):
+            print("自動節約モード ON" if active else "通常モードに戻しました")
+        budget["active"] = active
     action = budget_action(limits, settings, budget)
     print(describe(limits))
     if action == "unknown":
@@ -562,7 +620,28 @@ def economy_check(server, budget, settings, slack):
     return action
 
 
-def interact(initial, route, confirm, version, resume_id=None, slack=None, budget=None, model_command=None):
+def recovery_menu(row):
+    print("前回の会話が正常終了していません。依頼は再送しません。")
+    print(time.strftime("%Y-%m-%d %H:%M", time.localtime(row["updated"])), visible(row["thread"]))
+    show_tree()
+    while True:
+        try:
+            choice = input("1 再開 / 2 新規 / 3 履歴 / q 終了 › ").strip().lower()
+        except EOFError:
+            raise ResumeCancelled from None
+        if choice == "1":
+            return row["thread"]
+        if choice == "2":
+            dismiss(row)
+            return None
+        if choice == "3":
+            return True
+        if choice == "q":
+            raise ResumeCancelled
+
+
+def interact(initial, route, confirm, version, resume_id=None, slack=None, budget=None, model_command=None, context=None):
+    context = context or DEFAULT_CONTEXT
     budget = dict(budget or DEFAULT_BUDGET)
     if not sys.stdin.isatty():
         error("mr chat は対話端末で起動してください")
@@ -579,15 +658,18 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
     previous = None
     can_retry = False
     try:
-        with ExitStack() as stack, live_chat() as live:
+        with live_chat() as live, ExitStack() as stack:
             ui = Composer(stack.enter_context(ThreadPoolExecutor(max_workers=1))) if interactive else None
+            if resume_id is None and initial is None and (row := abandoned()):
+                resume_id = recovery_menu(row)
             if resume_id is not None:
                 server = stack.enter_context(session(version, resume_id, ui, herdr, slack))
             while True:
                 if prompt is None:
                     try:
                         if ui:
-                            ui.eco = "ECO" if budget["enabled"] else ""
+                            ui.eco = "ECO" if budget["enabled"] or budget.get("active") else (
+                                "ECO自動待機" if budget["auto_eco"] else "")
                         prompt = ui.read() if ui else input("› ")
                     except EOFError:
                         return 0
@@ -624,13 +706,18 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
                     if len(words) > 1:
                         can_retry = False
                     continue
+                if command == "/eco auto":
+                    budget.update(auto_eco=True, enabled=False, active=False)
+                    print("自動節約モードを有効にしました")
+                    continue
                 if len(words) > 1 and words[0] in (
                         "/eco", "/new", "/resume", "/history", "/usage", "/status", "/diff",
-                        "/context", "/retry", "/compact", "/summary", "/handover", "/clear", "/tools", "/exit", "/quit", "/paste", "/help"):
+                        "/context", "/retry", "/compact", "/summary", "/handover", "/migrate", "/clear", "/tools", "/exit", "/quit", "/paste", "/help"):
                     print("このコマンドは引数を取りません。/help で使い方を確認してください")
                     continue
                 if command == "/eco":
-                    budget["enabled"] = not budget["enabled"]
+                    enabled = not (budget["auto_eco"] or budget["enabled"])
+                    budget.update(enabled=enabled, auto_eco=False, active=False)
                     print("節約モード", "ON" if budget["enabled"] else "OFF")
                     continue
                 if command == "/context":
@@ -651,12 +738,14 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
                             live.set("入力待ち")
                     continue
                 retry = command == "/retry"
-                if command in ("/handover", "/summary"):
+                if command in ("/handover", "/summary", "/migrate"):
                     if not server:
                         print("会話は未開始です")
                         continue
                     text = "この会話の目的、差分、テスト結果、未解決事項、次の作業を秘密情報を除いて日本語で要約してください。"
-                    if command == "/handover":
+                    if command == "/migrate":
+                        before = handover_files()
+                    if command != "/summary":
                         text += ("既存内容を保持し、既存の docs/HANDOVER.md またはルートの HANDOVER.md に追記し、"
                                  "どちらもない場合は docs/HANDOVER.md を作成してください。他のファイルは変更しないでください。")
                     else:
@@ -744,6 +833,8 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
                 live.set("入力待ち")
                 can_retry = (not settings["manual"] and settings["profile"] != "deep"
                              and settings["rule"] != "conversation" and not server.infra_failure)
+                if server.advise_context(context) and command not in ("/handover", "/migrate"):
+                    prompt = "/compact"
                 if can_retry and server.test_failed:
                     print("テスト失敗を検出しました。")
                     prompt = "/retry"
@@ -751,6 +842,19 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
                     slack.send("タスクが完了しました。次の入力を待っています。")
                 if settings["rule"] != "conversation":
                     previous = settings["profile"]
+                if command == "/migrate":
+                    updated = [name for name, stamp in handover_files().items()
+                               if before.get(name) != stamp]
+                    if not updated or server.test_failed or server.infra_failure:
+                        print("引き継ぎの完了を確認できないため現在の会話を維持します")
+                    elif confirm_once(f"{updated[0]} の更新を検出しました。新規会話で AGENTS.md と"
+                                      "引き継ぎ文書の確認を Codex に依頼しますか？ [y/N] ", slack):
+                        server.open_thread(None)
+                        previous = None
+                        can_retry = False
+                        live.set("入力待ち", "")
+                        prompt = (f"AGENTS.md と {updated[0]} を読んで作業状況と次の候補を報告してください。"
+                                  "ファイル変更や前回の作業の実行はせず、入力を待ってください。")
     except ResumeCancelled:
         return 0
     except EOFError:
