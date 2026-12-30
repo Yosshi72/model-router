@@ -1,0 +1,1 @@
+AGENTS.md、docs/HANDOVER.md、docs/SPEC.md、docs/ROADMAP.md、config.example.toml、.agents/skills/model-router/SKILL.md を読み、ChatGPTから開発を引き継いでください。まずCodex CLIの実際のバージョンとヘルプ、ローカル環境を確認し、未確認のモデルIDやオプションを使わず、v0.1.0のみ実装してください。uvで環境を構築し、モックによるテストを実施してください。実際のCodex呼び出しを伴うテストは事前に確認してください。完了後に変更点、テスト結果、未確認事項、利用方法、Git更新コマンドを提示してください。

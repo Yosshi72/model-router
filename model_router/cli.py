@@ -1,0 +1,209 @@
+"""Local rule-based router for interactive Codex sessions."""
+import argparse
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+from .display import style
+from .routing import Decision, classify, choose, resolve
+
+PACKAGE = Path(__file__).resolve().parent
+ROOT = PACKAGE.parent if (PACKAGE.parent / "pyproject.toml").is_file() else PACKAGE
+PROFILES = ("light", "standard", "deep")
+RISK = ("削除", "消去", "初期化", "上書き", "移行", "本番", "デプロイ",
+        "push", "reset", "rm ", "drop ", "delete", "migration", "マイグレーション")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def valid_model(model):
+    return isinstance(model, str) and not model.startswith("-") and (
+        not model or (model.isprintable() and not any(c.isspace() for c in model))
+    )
+
+
+def load_config(path, *, project=False):
+    with path.open("rb") as stream:
+        config = tomllib.load(stream)
+    router = config.get("project" if project else "router", {})
+    profiles = config.get("profiles", {})
+    if not isinstance(router, dict) or not isinstance(profiles, dict):
+        raise ConfigError("router/project と profiles はテーブルで指定してください")
+    default = router.get("default_profile", None if project else "light")
+    if (default is not None and default not in PROFILES) or set(profiles).difference(PROFILES):
+        raise ConfigError("プロファイル名が不正です")
+    for name, settings in profiles.items():
+        if not isinstance(settings, dict):
+            raise ConfigError(f"profiles.{name} はテーブルで指定してください")
+        if settings.get("reasoning", "") not in ("", "low", "medium", "high", "xhigh", "max", "ultra"):
+            raise ConfigError(f"profiles.{name}.reasoning が不正です")
+        model = settings.get("model", "")
+        if not valid_model(model):
+            raise ConfigError(f"profiles.{name}.model が不正です")
+    return default, profiles
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="mr")
+    parser.add_argument("--version", action="version", version=load_version())
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("plan", "run", "chat", "doctor"):
+        command = commands.add_parser(name, allow_abbrev=False)
+        command.add_argument("--config", type=Path)
+        if name != "doctor":
+            command.add_argument("--profile", choices=PROFILES)
+            command.add_argument("--model", help="手動モデル指定")
+            command.add_argument("--debug", action="store_true", help="判定経路を表示")
+            command.add_argument("--local", action="store_true", help="挨拶と感謝にローカルで応答")
+            if name == "chat":
+                command.add_argument("--native", action="store_true", help="Codex 純正画面で起動時のみ選択")
+                command.add_argument("--resume", metavar="THREAD_ID", help="保存された Codex スレッドを開く")
+                command.add_argument("prompt", nargs="?", help="起動時に分類して送る依頼（省略可）")
+            else:
+                command.add_argument("prompt")
+        if name in ("run", "chat"):
+            command.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    if args.command == "chat" and args.resume is not None:
+        if not args.resume.strip() or any(c.isspace() or not c.isprintable() for c in args.resume):
+            parser.error("有効なスレッド ID を指定してください")
+        if args.native or args.dry_run or args.prompt is not None:
+            parser.error("--resume は --native、--dry-run、起動時の依頼と併用できません")
+    if getattr(args, "model", None) is not None and (not args.model or not valid_model(args.model)):
+        parser.error("モデル指定が不正です")
+    path = args.config or ROOT / "config.toml"
+    if args.config is None and not path.exists():
+        path = ROOT / "config.example.toml"
+    try:
+        default, profiles = load_config(path)
+        project_default = None
+        local = Path.cwd() / ".model-router.toml"
+        use_project = args.config is None and local.exists()
+        if use_project:
+            project_default, overrides = load_config(local, project=True)
+            for name, values in overrides.items():
+                profiles.setdefault(name, {}).update(values)
+        if args.command == "doctor":
+            binary = shutil.which("codex")
+            print(f"設定: {path} (既定: {default})")
+            if use_project:
+                print(f"プロジェクト: {local} (既定: {project_default or '指定なし'})")
+            print("Codex:", binary or "見つかりません")
+            for name in PROFILES:
+                effective = resolve(Decision(name, "auto", ""), profiles)
+                model = effective.get("model")
+                effort = effective.get("reasoning")
+                print(name, "モデル:", model or "Codex既定値", "推論:", effort or "Codex既定値")
+            print("モデルと推論レベルの利用可否は未確認です")
+            return 0 if binary else 127
+
+        if args.prompt is not None and (not args.prompt.strip() or "\0" in args.prompt):
+            parser.error("有効な依頼文を入力してください")
+
+        def chat_style(text, role):
+            return style(text, role) if args.command == "chat" and not args.native else text
+
+        def route(text, previous=None):
+            decision = classify(text, args.profile, default, project_default, previous)
+            settings = resolve(decision, profiles, args.model)
+            profile = decision.profile
+            if args.local and decision.reply and not args.model:
+                settings = {"reply": decision.reply}
+            settings["profile"] = profile
+            settings["rule"] = decision.rule
+            settings["reason"] = decision.reason
+            settings["manual"] = bool(args.model or args.profile)
+            if args.debug:
+                configured = profiles.get(profile, {}).get("model")
+                if "reply" in settings:
+                    origin = "ローカル"
+                elif args.model:
+                    origin = "手動指定"
+                elif configured and configured != settings.get("model"):
+                    origin = "Astra自動選択を抑制"
+                elif configured:
+                    origin = "プロジェクト" if use_project and "model" in overrides.get(profile, {}) else "共通"
+                else:
+                    origin = "プロファイルの既定値" if settings.get("model") else "Codex既定値"
+                print(chat_style(f"[debug] 設定={path} 共通既定={default} "
+                      f"プロジェクト={local if use_project else 'なし'} 既定={project_default or 'なし'} "
+                      f"直前={previous or 'なし'} 指定={args.profile or '自動'} "
+                      f"設定モデル={profiles.get(profile, {}).get('model') or '未設定'} "
+                      f"モデル選択={origin}", "dim"))
+            target = ("ローカル応答・送信なし" if "reply" in settings else
+                      f"モデル: {settings.get('model') or 'Codex既定値'} / 推論: {settings.get('reasoning') or 'Codex既定値'}")
+            source = " / --model 手動指定" if args.model else ""
+            if args.debug or args.command == "plan" or args.dry_run:
+                print(chat_style(profile, "prompt"),
+                      chat_style(f"[{decision.rule}] {decision.reason}{source} / {target}", "dim"), flush=True)
+            return settings
+
+        slack = None
+
+        def confirm(text):
+            if any(word in text.casefold() for word in RISK):
+                if args.command == "chat" and not args.native:
+                    from .chat import confirm_once
+                    return confirm_once("変更に注意が必要な操作です。送信しますか？ [y/N] ", slack)
+                return input(chat_style("変更に注意が必要な操作です。送信しますか？ [y/N] ", "warning")).lower() == "y"
+            return True
+
+        if args.command == "chat" and not args.native and not args.dry_run:
+            from contextlib import nullcontext
+
+            from .chat import interact
+            from .slack import SlackNotifier
+
+            slack = SlackNotifier.from_env()
+            with slack or nullcontext():
+                return interact(args.prompt, route, confirm, load_version(), args.resume, slack)
+
+        settings = route(args.prompt or "")
+        if args.command == "plan" or args.dry_run:
+            return 0
+        if "reply" in settings:
+            print(settings["reply"])
+            return 0
+        if args.prompt and not confirm(args.prompt):
+            return 1
+        model = settings.get("model")
+        effort = settings.get("reasoning")
+        cmd = ["codex"]
+        if model:
+            cmd.extend(["--model", model])
+        if effort:
+            cmd.extend(["--config", f'model_reasoning_effort="{effort}"'])
+        if args.prompt is not None:
+            cmd.extend(["--", args.prompt])
+        try:
+            result = subprocess.run(cmd)
+        except FileNotFoundError:
+            print("Codex CLI が見つかりません", file=sys.stderr)
+            return 127
+        return result.returncode if result.returncode >= 0 else 128 - result.returncode
+    except KeyboardInterrupt:
+        return 130
+    except EOFError:
+        return 1
+    except ConfigError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except (ValueError, OSError) as exc:
+        print("設定の読み込みまたは起動に失敗しました:", type(exc).__name__, file=sys.stderr)
+        return 2
+
+
+def load_version():
+    if ROOT == PACKAGE:
+        from importlib.metadata import version
+        return version("model-router")
+    with (ROOT / "pyproject.toml").open("rb") as stream:
+        return tomllib.load(stream)["project"]["version"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())
