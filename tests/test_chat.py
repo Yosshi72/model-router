@@ -170,6 +170,39 @@ class ChatTests(unittest.TestCase):
             "modelProvider": "openai", "model": "base", "reasoningEffort": "medium",
         }})
 
+    def test_resume_picker_pages_and_rechecks_selection(self):
+        self.resumed_thread()
+        item = dict(self.messages[1]["result"]["thread"], updatedAt=123, preview="履歴")
+        self.messages[1]["id"] = 4
+        self.messages[2]["id"] = 5
+        self.messages[1:1] = [
+            {"id": 2, "result": {"data": [
+                dict(item, cwd="/other", name="非表示"),
+                dict(item, status={"type": "active"}, name="非表示"),
+                dict(item, id="first", name="最初の会話")], "nextCursor": "more"}},
+            {"id": 3, "result": {"data": [item], "nextCursor": None}},
+        ]
+        sent = self.run_chat(["99", "n", "2", "/exit"], "--resume", "--profile", "deep")
+        self.assertEqual([m["method"] for m in sent[2:]],
+                         ["thread/list", "thread/list", "thread/read", "thread/resume"])
+        self.assertEqual(sent[2]["params"]["cwd"], str(Path.cwd()))
+        self.assertIn("appServer", sent[2]["params"]["sourceKinds"])
+        self.assertEqual(sent[3]["params"]["cursor"], "more")
+        self.assertEqual(sent[4]["params"]["threadId"], "same")
+        self.assertIn("最初の会話", self.output.getvalue())
+        self.assertNotIn("非表示", self.output.getvalue())
+
+    def test_resume_picker_empty(self):
+        self.messages[1]["result"] = {"data": []}
+        self.assertEqual(self.run_chat([], "--resume")[-1]["method"], "thread/list")
+        self.assertIn("再開できる会話がありません", self.output.getvalue())
+
+    def test_resume_picker_cancel(self):
+        item = self.stored_thread(updatedAt=123, preview="前回の依頼")
+        self.messages[1]["result"] = {"data": [item]}
+        self.assertEqual(self.run_chat(["q"], "--resume")[-1]["method"], "thread/list")
+        self.assertIn("前回の依頼", self.output.getvalue())
+
     def test_resume_does_not_send_a_turn_when_exiting(self):
         self.resumed_thread()
         sent = self.run_chat(["/exit"], "--resume", "same")

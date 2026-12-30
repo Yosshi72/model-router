@@ -15,6 +15,10 @@ from .herdr import HerdrReporter
 from .tool_log import ToolLog, tool_info
 
 
+class ResumeCancelled(Exception):
+    pass
+
+
 class ChatError(Exception):
     pass
 
@@ -154,6 +158,8 @@ class Server:
         self.request("initialize", {"clientInfo": {"name": "model_router", "version": version}})
         self.send({"method": "initialized", "params": {}})
         cwd = str(Path.cwd())
+        if resume_id is True:
+            resume_id = self.choose_thread(cwd)
         if resume_id is None:
             info = self.request("thread/start", {"cwd": cwd})
         else:
@@ -175,6 +181,48 @@ class Server:
             self.ui.model = visible(self.model)
         if not thread.get("ephemeral"):
             print(style(f"スレッド ID: {visible(self.thread)}", "dim"), flush=True)
+
+    def choose_thread(self, cwd):
+        params = {
+            "cwd": cwd, "modelProviders": ["openai"], "archived": False,
+            "sourceKinds": ["appServer", "cli", "vscode", "exec"],
+            "sortKey": "updated_at", "sortDirection": "desc", "limit": 10,
+        }
+        choices = {}
+        print("このディレクトリの会話履歴（更新順）")
+        while True:
+            page = self.request("thread/list", params)
+            for thread in page["data"]:
+                try:
+                    self.check_resume(thread, thread["id"], cwd)
+                except ChatError:
+                    continue
+                number = str(len(choices) + 1)
+                choices[number] = thread["id"]
+                title = thread.get("name") or thread.get("preview") or thread["id"]
+                date = time.strftime("%Y-%m-%d %H:%M", time.localtime(thread["updatedAt"]))
+                print(fit(f"{number:>2}. {date}  {title}", width()))
+            cursor = page.get("nextCursor")
+            if not choices:
+                if cursor:
+                    params["cursor"] = cursor
+                    continue
+                print("再開できる会話がありません")
+                raise ResumeCancelled
+            more = " / n で続きを表示" if cursor else ""
+            while True:
+                try:
+                    answer = input(f"番号で再開{more} / q で終了 › ").strip().lower()
+                except EOFError:
+                    raise ResumeCancelled from None
+                if answer == "q":
+                    raise ResumeCancelled
+                if answer in choices:
+                    return choices[answer]
+                if cursor and answer == "n":
+                    params["cursor"] = cursor
+                    break
+                print("表示された番号またはコマンドを入力してください")
 
     @staticmethod
     def check_resume(thread, resume_id, cwd):
@@ -472,6 +520,8 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None):
                     slack.send("タスクが完了しました。次の入力を待っています。")
                 if settings["rule"] != "conversation":
                     previous = settings["profile"]
+    except ResumeCancelled:
+        return 0
     except EOFError:
         error("端末の入力が終了しました")
         return 1

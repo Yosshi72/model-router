@@ -61,7 +61,8 @@ def main(argv=None):
             command.add_argument("--local", action="store_true", help="挨拶と感謝にローカルで応答")
             if name == "chat":
                 command.add_argument("--native", action="store_true", help="Codex 純正画面で起動時のみ選択")
-                command.add_argument("--resume", metavar="THREAD_ID", help="保存された Codex スレッドを開く")
+                command.add_argument("--resume", nargs="?", const=True, metavar="THREAD_ID",
+                                     help="保存された会話を再開（ID 省略時は履歴から選択）")
                 command.add_argument("prompt", nargs="?", help="起動時に分類して送る依頼（省略可）")
             else:
                 command.add_argument("prompt")
@@ -69,7 +70,8 @@ def main(argv=None):
             command.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "chat" and args.resume is not None:
-        if not args.resume.strip() or any(c.isspace() or not c.isprintable() for c in args.resume):
+        if args.resume is not True and (not args.resume or any(
+                c.isspace() or not c.isprintable() for c in args.resume)):
             parser.error("有効なスレッド ID を指定してください")
         if args.native or args.dry_run or args.prompt is not None:
             parser.error("--resume は --native、--dry-run、起動時の依頼と併用できません")

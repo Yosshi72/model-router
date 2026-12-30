@@ -1,4 +1,7 @@
 # ChatGPTからの引き継ぎ
+## v0.10.0
+ID なしの `mr chat --resume` に thread/list を使用。選択後は従来の再開処理で再検証する。実アカウントと Herdr での手動確認は未実施。
+
 ## v0.9.1
 TikTok のログを含む依頼が light に落ちる現象を再現し、分類ルールと回帰テストを追加。social-downloader のブラウザ中断原因は未確認。
 
