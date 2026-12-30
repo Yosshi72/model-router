@@ -57,6 +57,10 @@ def test_zsh_completion(setup):
             ("mr chat --last --res", "mr chat --last --res"),
             ("mr chat --res", "mr chat --resume"),
             ("mr chat --resume --pr", "mr chat --resume --profile="),
+            ("mr mod", "mr models"),
+            ("mr config sh", "mr config show"),
+            ("mr config set standard.r", "mr config set standard.reasoning"),
+            ("mr config set deep.reasoning x", "mr config set deep.reasoning xhigh"),
             ("mr completion z", "mr completion zsh"),
         ]
         for partial, expected in (cases if "source " in setup else cases[:2]):

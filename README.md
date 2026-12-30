@@ -1,4 +1,4 @@
-# Model Router v0.24.0
+# Model Router v0.25.0
 
 日本語の依頼をローカルで分類し、現在の作業ディレクトリで対話版 Codex を起動します。分類に AI は使いません。
 
@@ -251,7 +251,25 @@ codex
 
 ## 設定
 
-Model Router 直下の config.toml がなければ config.example.toml を読みます。
+```sh
+mr config show
+mr models
+mr config set standard.reasoning high
+mr config set deep.reasoning xhigh
+mr config edit
+```
+
+`mr config show` には共通設定の読み込み元、プロジェクトの上書きがあれば適用後の値、自動選択時のモデルと推論レベルを表示します。変更先は共通設定です。プロジェクトの .model-router.toml は変更しません。設定を変更したら `mr config show` と `mr plan "テストを追加して"` で確認し、起動中のチャットは開き直してください。
+
+`mr config set` で指定できる項目は light / standard / deep の model と reasoning、router.default_profile、budget と context の各設定です。例えば `mr config set budget.auto_eco true` で自動節約を有効にできます。真偽値は true / false、しきい値は整数で指定します。通常のテーブル形式ではコメントを保持します。インラインテーブルなど書き換えに対応しない形式では `mr config edit` を使用してください。
+
+`mr config edit` は VISUAL、EDITOR、vi の順でエディタを選択します。エディタの終了を待って一時ファイルを検証し、成功した場合だけ保存します。GUI エディタでは終了待ちの設定を指定してください。例は `VISUAL="code --wait" mr config edit` です。
+
+`mr config reset` は y で確認後、既存の共通設定を同じディレクトリの config.toml.bak-* に退避し、パッケージ同梱の初期値に戻します。設定が初期値と同一なら変更しません。復元する場合は表示されたバックアップの内容を `mr config edit` で貼り付けて保存してください。
+
+`mr models` は `codex debug models --bundled` を使い、表示対象のモデル ID、Codex の既定推論レベル、Model Router が対応する推論レベルを表示します。モデルへの送信やアカウント照会は行いません。設定時の検証は形式と推論レベルの許容値が対象です。モデル ID と推論レベルの組み合わせはこの一覧で確認してください。
+
+リポジトリからの起動・編集可能インストールでは Model Router 直下の config.toml を使用します。通常インストールではパッケージ内に既存の config.toml がなければ `~/projects/.model-router/config.toml` を使用します。設定がなければ config.example.toml を読み、最初の変更時に共通設定を作成します。
 `cp -n config.example.toml config.toml` で個人設定を作り、各 profiles の model に利用可能なモデル ID を指定できます。
 自動選択時、旧設定の空の model は上表の同梱モデルで補います。light と standard に Astra が指定されていても自動選択時は同梱モデルを使用します。
 --model での明示指定が最優先です。--profile 明示時は従来どおり空欄の項目を Codex に委ねます。
@@ -311,7 +329,7 @@ MR_SLACK_APPROVAL_WAIT_SECONDS=60
 
 ### Terminal・Herdr での手動確認
 
-1. `mr --version` で 0.24.0 を確認し、`mr chat --local` で「こんにちは」を送信します。背景色、余白、下部表示を確認します。挨拶と感謝以外は実送信の対象です。
+1. `mr --version` で 0.25.0 を確認し、`mr chat --local` で「こんにちは」を送信します。背景色、余白、下部表示を確認します。挨拶と感謝以外は実送信の対象です。
 2. 送信前に日本語の長文を入力し、上表の編集キーと Alt+Enter を試します。ペインを約30桁まで縮めて広げ、カーソル位置と下書きが保たれることを確認します。Ctrl+C で終了し、シェルの入力とエコーが正常か確認します。
 3. `NO_COLOR=1 mr chat --local` でも挨拶を試します。`/paste` で複数行を貼り付け、Ctrl+C で取り消してから `/exit` で終了します。
 4. **以降は実際の使用枠を消費します。** 許可した環境で `mr chat` を起動し、「READMEの内容を日本語の3列表とコード例で説明して」と依頼します。生成中に次の文を入力し、回答が重複せず下書きが残ることを確認します。幅を変えた次の回答で表の縦表示も確認します。

@@ -3,6 +3,8 @@ __pycache__/
 .pytest_cache/
 .uv-cache/
 config.toml
+config.toml.bak-*
+.mr-config-*/
 .env*
 .DS_Store
 *.egg-info/

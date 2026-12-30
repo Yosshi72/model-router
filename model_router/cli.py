@@ -8,6 +8,8 @@ import tomllib
 from pathlib import Path
 
 from .display import style
+from .settings import (ConfigError, PROFILES, load_config, valid_model, update_config,
+                       list_models, show_config)
 from .history import history, track, PERIODS
 from .context import DEFAULT_CONTEXT
 from .usage import DEFAULT_BUDGET
@@ -15,65 +17,23 @@ from .routing import Decision, classify, choose, resolve
 
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent if (PACKAGE.parent / "pyproject.toml").is_file() else PACKAGE
-PROFILES = ("light", "standard", "deep")
 RISK = ("削除", "消去", "初期化", "上書き", "移行", "本番", "デプロイ",
         "push", "reset", "rm ", "drop ", "delete", "migration", "マイグレーション")
-
-
-class ConfigError(ValueError):
-    pass
-
-
-def valid_model(model):
-    return isinstance(model, str) and not model.startswith("-") and (
-        not model or (model.isprintable() and not any(c.isspace() for c in model))
-    )
-
-
-def load_config(path, *, project=False, budget=None, context=None):
-    with path.open("rb") as stream:
-        config = tomllib.load(stream)
-    if context is not None:
-        values = config.get("context", {})
-        if not isinstance(values, dict) or any(
-                k not in DEFAULT_CONTEXT or type(v) is not type(DEFAULT_CONTEXT[k])
-                for k, v in values.items()):
-            raise ConfigError("context の項目または型が不正です")
-        context.update(values)
-        if not (0 < context["warn_threshold"] < context["compact_threshold"]
-                < context["handover_threshold"] < context["new_threshold"] <= 100):
-            raise ConfigError("context のしきい値は 1〜100 の昇順で指定してください")
-    if budget is not None:
-        values = config.get("budget", {})
-        if not isinstance(values, dict) or any(
-                k not in DEFAULT_BUDGET or type(v) is not type(DEFAULT_BUDGET[k])
-                for k, v in values.items()):
-            raise ConfigError("budget の項目または型が不正です")
-        budget.update(values)
-        if not 0 <= budget["critical_threshold"] <= budget["economy_threshold"] <= 100:
-            raise ConfigError("budget のしきい値が不正です")
-    router = config.get("project" if project else "router", {})
-    profiles = config.get("profiles", {})
-    if not isinstance(router, dict) or not isinstance(profiles, dict):
-        raise ConfigError("router/project と profiles はテーブルで指定してください")
-    default = router.get("default_profile", None if project else "light")
-    if (default is not None and default not in PROFILES) or set(profiles).difference(PROFILES):
-        raise ConfigError("プロファイル名が不正です")
-    for name, settings in profiles.items():
-        if not isinstance(settings, dict):
-            raise ConfigError(f"profiles.{name} はテーブルで指定してください")
-        if settings.get("reasoning", "") not in ("", "low", "medium", "high", "xhigh", "max", "ultra"):
-            raise ConfigError(f"profiles.{name}.reasoning が不正です")
-        model = settings.get("model", "")
-        if not valid_model(model):
-            raise ConfigError(f"profiles.{name}.model が不正です")
-    return default, profiles
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="mr")
     parser.add_argument("--version", action="version", version=load_version())
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("models", help="Codex CLI 同梱モデルと推論レベルを表示")
+    config = commands.add_parser("config", help="共通設定を管理")
+    actions = config.add_subparsers(dest="action", required=True)
+    actions.add_parser("show", help="現在の設定と適用値を表示")
+    actions.add_parser("edit", help="エディタで共通設定を変更")
+    change = actions.add_parser("set", help="共通設定を1項目変更")
+    change.add_argument("key", help="例 standard.reasoning、deep.model、budget.enabled")
+    change.add_argument("value")
+    actions.add_parser("reset", help="確認とバックアップ後に共通設定を初期化")
     commands.add_parser("completion").add_argument("shell", choices=("zsh",))
     commands.add_parser("status").add_argument("--watch", action="store_true")
     usage = commands.add_parser("usage")
@@ -145,20 +105,37 @@ def main(argv=None):
             parser.error("--resume は --native、--dry-run、起動時の依頼と併用できません")
     if getattr(args, "model", None) is not None and (not args.model or not valid_model(args.model)):
         parser.error("モデル指定が不正です")
-    path = args.config or ROOT / "config.toml"
-    if args.config is None and not path.exists():
-        path = ROOT / "config.example.toml"
     try:
+        if args.command == "models":
+            return list_models()
+        target = ROOT / "config.toml"
+        if ROOT == PACKAGE and not target.exists():
+            target = Path.home() / "projects/.model-router/config.toml"
+        path = target if target.exists() else ROOT / "config.example.toml"
+        if args.command == "config" and args.action != "show":
+            return update_config(args, target, path, PACKAGE / "config.example.toml")
+        explicit_path = getattr(args, "config", None)
+        path = explicit_path or path
         budget = DEFAULT_BUDGET.copy()
         context = DEFAULT_CONTEXT.copy()
         default, profiles = load_config(path, budget=budget, context=context)
         project_default = None
         local = Path.cwd() / ".model-router.toml"
-        use_project = args.config is None and local.exists()
+        use_project = explicit_path is None and local.exists()
+        if args.command == "config":
+            show_config(path, default, profiles, budget, context)
         if use_project:
             project_default, overrides = load_config(local, project=True, budget=budget, context=context)
             for name, values in overrides.items():
                 profiles.setdefault(name, {}).update(values)
+        if args.command == "config":
+            if use_project:
+                show_config(local, project_default or default, profiles, budget, context, project=True)
+            print("自動選択時のモデルと推論レベル")
+            for name in PROFILES:
+                values = resolve(Decision(name, "auto", ""), profiles)
+                print(name, values.get("model") or "Codex既定値", values.get("reasoning") or "Codex既定値")
+            return 0
         if args.command == "doctor":
             binary = shutil.which("codex")
             print(f"設定: {path} (既定: {default})")

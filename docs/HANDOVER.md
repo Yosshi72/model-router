@@ -1,4 +1,7 @@
 # ChatGPTからの引き継ぎ
+## v0.25.0
+mr config show / edit / set / reset、mr models、zsh 補完を実装。設定の検証と保存は model_router/settings.py に集約。プロジェクト上書きは表示のみで変更先は共通設定。標準的な TOML テーブル形式以外は edit で変更する。CLI 0.180.0 の同梱カタログで models の表示を確認。アカウント別利用可否と Linux での手動受入は未確認。オフライン pytest 161件・69サブテスト、uv lock --check 成功。一時コピーで通常・編集可能インストールの両方で set → plan → reset を確認。ユーザーの config.toml は変更していない。
+
 ## v0.24.0
 Git 分岐エラーの原因分析を light [documents] から standard [diagnosis] に修正し、social-downloader で mr plan --debug の medium 判定を確認。再発・未解決、開発指示、/goal とログ分離のテストを追加。pytest 148件・69サブテスト、uv lock --offline --check、mr --version が成功。実アカウントへの送信なし。ログ形式はルールで判別するため、同じ行に依頼とログが混在する場合や独自形式には誤判定の余地がある。
 

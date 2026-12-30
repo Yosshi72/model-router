@@ -8,6 +8,8 @@ subcommands=(
   'chat:対話を開始・再開する'
   'plan:モデルの選択結果を確認する'
   'run:依頼を分類して Codex を起動する'
+  'models:同梱モデルと推論レベルを表示する'
+  'config:共通設定を管理する'
   'doctor:設定と Codex CLI を確認する'
   'history:実行履歴を表示する'
   'usage:使用量と消費予測を表示する'
@@ -50,6 +52,19 @@ case $words[1] in
         '(--native --dry-run --last)--resume[履歴から再開する。ID は省略可]::スレッド ID:->free'
         '(--native --dry-run --resume)--last[同じ作業場所の最新の会話を再開する]'
       )
+    fi
+    ;;
+  (models) ;;
+  (config)
+    specs+=('1:操作:(show edit set reset)')
+    if [[ $words[2] == set ]]; then
+      specs+=('2:設定項目:(light.model light.reasoning standard.model standard.reasoning deep.model deep.reasoning router.default_profile budget.enabled budget.auto_eco budget.economy_threshold budget.critical_threshold budget.confirm_deep context.auto_compact context.warn_threshold context.compact_threshold context.handover_threshold context.new_threshold)')
+      case $words[3] in
+        (*.reasoning) specs+=('3:推論レベル:(low medium high xhigh max ultra)') ;;
+        (router.default_profile) specs+=('3:プロファイル:(light standard deep)') ;;
+        (budget.enabled|budget.auto_eco|budget.confirm_deep|context.auto_compact)
+          specs+=('3:有効化:(true false)') ;;
+      esac
     fi
     ;;
   (usage)
