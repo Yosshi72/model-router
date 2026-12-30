@@ -74,6 +74,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="mr")
     parser.add_argument("--version", action="version", version=load_version())
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("completion").add_argument("shell", choices=("zsh",))
     commands.add_parser("status").add_argument("--watch", action="store_true")
     usage = commands.add_parser("usage")
     usage.add_argument("--watch", action="store_true", help="60秒間隔で監視し回復時に通知")
@@ -102,6 +103,12 @@ def main(argv=None):
         if name in ("run", "chat"):
             command.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "completion":
+        body = (PACKAGE / "completions" / "_mr").read_text(encoding="utf-8")
+        print("function _mr {")
+        print(body, end="")
+        print("}\ncompdef _mr mr")
+        return 0
     if args.command in ("history", "usage", "status"):
         if args.command == "history" and not 1 <= args.limit <= 100000:
             parser.error("--limit は 1〜100000 で指定してください")

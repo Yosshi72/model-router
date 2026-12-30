@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.23.0
+
+- mr completion zsh と shell/_mr を追加。既存の zsh 連携でも mr の Tab 補完を登録。
+
 ## 0.22.0
 
 - 異常終了した会話の復旧メニューと mr chat --last を追加。再開時に依頼は再送しない。

@@ -1,4 +1,7 @@
 # ChatGPTからの引き継ぎ
+## v0.23.0
+mr completion zsh と shell/_mr を追加。パッケージ内の model_router/completions/_mr を共用する。zsh 標準の myrepos 補完と名前が重なるため compinit 後の登録を推奨。macOS の zsh 5.9 で実際の Tab 入力を疑似端末から確認。オフラインの pytest 144件・69サブテスト、uv lock --check、mr --version が成功。Linux での手動確認は未実施。ユーザーのシェル設定は変更していない。
+
 ## v0.22.0（フェーズ1）
 公式使用枠の時系列、消費予測、自動節約、回復通知、コンテキスト管理、/migrate、復旧メニュー、--last を実装。設定・操作・保存項目は README 参照。既定では自動節約と圧縮の自動確認は無効。既存の SQLite に samples と recovery を追加し、本文やアカウントIDを記録しない。オフラインで pytest 141件・69サブテスト、uv lock --check、mr --version が成功。別プロセスの異常終了を再現して検証。
 実アカウントの予測精度・回復通知、Slack 実配信、実際の圧縮と文書更新、Herdr・Linux の手動受入は未実施。回復通知はプロセスごとで重複し得る。引き継ぎ文書の更新検出はサイズと更新時刻を使用する。Git タグ作成・配布は未実施。

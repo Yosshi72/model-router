@@ -23,6 +23,7 @@ class InstallTests(unittest.TestCase):
                                                    env=env, text=True).strip()
 
                 self.assertEqual(invoke("--version"), version)
+                self.assertIn("compdef _mr mr", invoke("completion", "zsh"))
                 self.assertIn("推論:", invoke("plan", "README"))
                 self.assertIn("推論:", invoke("chat", "--dry-run"))
 

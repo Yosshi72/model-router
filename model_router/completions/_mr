@@ -1,0 +1,64 @@
+#compdef mr
+
+local state state_descr
+local -a line
+local -A opt_args
+local -a subcommands specs
+subcommands=(
+  'chat:対話を開始・再開する'
+  'plan:モデルの選択結果を確認する'
+  'run:依頼を分類して Codex を起動する'
+  'doctor:設定と Codex CLI を確認する'
+  'history:実行履歴を表示する'
+  'usage:使用量と消費予測を表示する'
+  'status:起動中のチャットを表示する'
+  'completion:シェル補完を出力する'
+)
+specs=('(- *)'{-h,--help}'[ヘルプを表示する]')
+
+if (( CURRENT == 2 )); then
+  if [[ $PREFIX == -* ]]; then
+    _arguments "${specs[@]}" '--version[バージョンを表示する]'
+  else
+    _describe 'サブコマンド' subcommands
+  fi
+  return
+fi
+
+shift words
+(( CURRENT-- ))
+case $words[1] in
+  (chat|plan|run|doctor)
+    specs+=('--config=[設定ファイルを指定する]:設定ファイル:_files')
+    if [[ $words[1] != doctor ]]; then
+      specs+=(
+        '--profile=[プロファイルを指定する]:プロファイル:(light standard deep)'
+        '--model=[モデルを手動指定する]:モデル ID:->free'
+        '1:依頼文:->free'
+        '--debug[判定経路を表示する]'
+        '--local[挨拶と感謝にローカルで応答する]'
+      )
+    fi
+    if [[ $words[1] == run ]]; then
+      specs+=('--dry-run[送信せず選択結果を確認する]')
+    elif [[ $words[1] == chat ]]; then
+      specs+=(
+        '(--auto-eco --native --dry-run)--eco[節約モードを有効にする]'
+        '(--eco --native --dry-run)--auto-eco[消費予測と残量に応じて自動節約する]'
+        '(--eco --auto-eco --resume --last)--native[Codex 純正画面を使う]'
+        '(--eco --auto-eco --resume --last)--dry-run[送信せず選択結果を確認する]'
+        '(--native --dry-run --last)--resume[履歴から再開する。ID は省略可]::スレッド ID:->free'
+        '(--native --dry-run --resume)--last[同じ作業場所の最新の会話を再開する]'
+      )
+    fi
+    ;;
+  (usage)
+    specs+=('--period=[集計期間を指定する]:集計期間:(5h day week month)'
+              '--watch[60秒間隔で使用枠を監視する]')
+    ;;
+  (status) specs+=('--watch[2秒間隔で状態を更新する]') ;;
+  (history) specs+=('--limit=[表示件数を指定する]:件数:->free') ;;
+  (completion) specs+=('1:シェル:(zsh)') ;;
+  (*) return 1 ;;
+esac
+_arguments -S "${specs[@]}"

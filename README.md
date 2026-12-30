@@ -1,4 +1,4 @@
-# Model Router v0.22.0
+# Model Router v0.23.0
 
 日本語の依頼をローカルで分類し、現在の作業ディレクトリで対話版 Codex を起動します。分類に AI は使いません。
 
@@ -208,6 +208,28 @@ mr chat --resume THREAD_ID
 以前の会話を Codex が読み込み、端末は新しい依頼を待ちます。失敗直前にファイルが変更された可能性がある場合は、差分を確認してから続きの作業を入力してください。モデルを自分で指定して続ける場合は `mr chat --resume THREAD_ID --profile deep` のように起動します。
 再開直後の分類で作業の種類を引き継ぎたい場合は、最初の依頼に作業内容を含めてください。スレッドが保存される前に終了した場合は再開できないことがあります。
 
+### zsh で mr を Tab 補完する
+
+`mr` が PATH にある状態で、次の設定を zsh で実行します。毎回有効にする場合は `~/.zshrc` の補完初期化後に追加します。フレームワークなどで `compinit` を実行済みなら最後の行だけで使えます。
+
+```zsh
+autoload -Uz compinit
+compinit
+eval "$(mr completion zsh)"
+```
+
+既存の `shell/model-router.zsh` を使う場合は、代わりに `compinit` の後でそのファイルを source してください。どちらの方法でも zsh 標準の myrepos 用 `mr` 補完より Model Router の補完を優先します。補完ファイルを直接管理する場合は `shell/_mr` を利用できます（実体は `model_router/completions/_mr`）。
+
+| 入力してから Tab | 補完例 |
+|---|---|
+| `mr ch` | `mr chat` |
+| `mr chat --res` | `mr chat --resume` |
+| `mr run --profile st` | `mr run --profile standard` |
+| `mr usage --period we` | `mr usage --period week` |
+| `mr doctor --config ./` | 設定ファイルのパス |
+
+Tab 補完時に Codex の起動・通信・履歴取得は行いません。モデル ID とスレッド ID は手入力です。会話を選ぶ場合は `mr chat --resume` をそのまま実行してください。
+
 ### zsh で codex と入力して起動する
 
 mr が PATH にある状態で、必要なターミナルで一度読み込みます。
@@ -283,7 +305,7 @@ MR_SLACK_APPROVAL_WAIT_SECONDS=60
 
 ### Terminal・Herdr での手動確認
 
-1. `mr --version` で 0.22.0 を確認し、`mr chat --local` で「こんにちは」を送信します。背景色、余白、下部表示を確認します。挨拶と感謝以外は実送信の対象です。
+1. `mr --version` で 0.23.0 を確認し、`mr chat --local` で「こんにちは」を送信します。背景色、余白、下部表示を確認します。挨拶と感謝以外は実送信の対象です。
 2. 送信前に日本語の長文を入力し、上表の編集キーと Alt+Enter を試します。ペインを約30桁まで縮めて広げ、カーソル位置と下書きが保たれることを確認します。Ctrl+C で終了し、シェルの入力とエコーが正常か確認します。
 3. `NO_COLOR=1 mr chat --local` でも挨拶を試します。`/paste` で複数行を貼り付け、Ctrl+C で取り消してから `/exit` で終了します。
 4. **以降は実際の使用枠を消費します。** 許可した環境で `mr chat` を起動し、「READMEの内容を日本語の3列表とコード例で説明して」と依頼します。生成中に次の文を入力し、回答が重複せず下書きが残ることを確認します。幅を変えた次の回答で表の縦表示も確認します。
