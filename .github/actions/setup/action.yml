@@ -1,0 +1,30 @@
+name: Prepare model-router
+description: Install Python and uv, sync the lockfile, and prime offline tool installs
+inputs:
+  python:
+    description: Python minor version
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python }}
+        architecture: x64
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        version: '0.12.10'
+        enable-cache: false
+    - shell: bash
+      run: |
+        export UV_PYTHON="$(command -v python)"
+        echo "UV_PYTHON=$UV_PYTHON" >> "$GITHUB_ENV"
+        echo "UV_CACHE_DIR=$(uv cache dir)" >> "$GITHUB_ENV"
+        python --version
+        uv lock --check
+        uv sync --locked
+        # uv sync can fetch wheels directly without caching the index metadata
+        # that the offline uv tool install tests need for dependency resolution.
+        uv export --locked --no-dev --no-emit-project --no-hashes > "$RUNNER_TEMP/constraints.txt"
+        UV_TOOL_DIR="$RUNNER_TEMP/prime-tools" UV_TOOL_BIN_DIR="$RUNNER_TEMP/prime-bin" \
+          uv tool install --constraints "$RUNNER_TEMP/constraints.txt" .

@@ -1,4 +1,8 @@
 # ChatGPTからの引き継ぎ
+## v0.26.0
+.github/workflows/ci.yml に Linux・macOS Intel の回帰テスト、バージョン照合、GitHub Release 作成、Slack 通知を集約。リリース前に配布物を検証する。Actions 上での初回受入は main への push 後。リリース公開はタグ push で実行。Slack は GitHub の SLACK_WEBHOOK_URL が必要で、ローカルの .env は使用しない。
+Intel Mac・Python 3.15.3 で pytest 173件・69サブテスト、uv lock --check、actionlint、両配布物のインストールと SHA256SUMS 照合に成功。Slack はモック、公開コマンドは模擬 gh でタグ移動時の停止と引数を確認。GitHub 上の各ランナー、実リリース、Slack 実送信は未確認。
+
 ## v0.25.1
 mr chat が起動時に読んだ設定を使い続ける問題を修正。通常チャットは次の依頼・/model・/compact で再読込。再開直後の表示と Router 行も修正。既存の v0.25.0 以前のプロセスは一度再起動が必要。light を Luna から Sol に変更するテストで同一スレッドの turn/start をモック検証。実設定の light は gpt-6.2-sol / low で自動・手動の dry-run とも一致。pytest 163件・69サブテスト、uv lock --offline --check 成功。Codex 側での実際のモデル割り当ては未確認。
 

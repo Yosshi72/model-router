@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 0.26.0
+
+- GitHub Actions で push・PR 時に Linux と Intel Mac の回帰テストを実施。
+- Git タグと配布バージョンを照合し、wheel とソース配布物をインストール検証。合格したタグから GitHub Release を作成し、配布物と SHA256SUMS を添付。
+- CI/CD 失敗時とリリース公開時に任意の Slack 通知を追加。
+
 ## 0.25.1
 
 - 起動中の mr chat で設定変更を次の依頼・/model・/compact に反映。設定の読み込み失敗時は送信せず入力待ちを維持。

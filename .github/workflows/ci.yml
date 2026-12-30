@@ -1,0 +1,152 @@
+name: CI and Release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'push' || !github.event.deleted
+    name: Test / ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        python: ['3.11', '3.12', '3.13', '3.14', '3.15']
+        include:
+          - os: macos-15-intel
+            python: '3.15'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: ${{ matrix.python }}
+      - name: Check shell and architecture
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]] && ! command -v zsh; then
+            sudo apt-get update
+            sudo apt-get install -y zsh
+          fi
+          zsh --version
+          if [[ "$RUNNER_OS" == macOS ]]; then test "$(uname -m)" = x86_64; fi
+      - name: Run regression tests
+        run: uv run --locked --offline python -m pytest -ra
+
+  package:
+    if: github.event_name != 'push' || !github.event.deleted
+    name: Verify version and distributions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: '3.13'
+      - name: Check versions and release notes
+        run: |
+          uv run --locked --offline python .github/scripts/release.py
+      - name: Build and verify packages
+        run: |
+          uv build --no-sources
+          uv run --locked --offline python .github/scripts/release.py --verify-dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: release-${{ github.sha }}
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+            dist/SHA256SUMS
+            dist/RELEASE.md
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: [test, package]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ github.sha }}
+          path: dist
+      - name: Publish tested artifacts for the original tag
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum --check SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Model Router $GITHUB_REF_NAME" --notes-file RELEASE.md \
+            ./*.whl ./*.tar.gz SHA256SUMS
+
+  notify:
+    name: Slack notification
+    needs: [test, package, release]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.test.result == 'failure' || needs.package.result == 'failure' ||
+       needs.release.result == 'failure' || needs.release.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Report failure or published release
+        env:
+          WEBHOOK: ${{ secrets.SLACK_WEBHOOK_URL }}
+          TEST: ${{ needs.test.result }}
+          PACKAGE: ${{ needs.package.result }}
+          RELEASE: ${{ needs.release.result }}
+        shell: python
+        run: |
+          import http.client
+          import json
+          import os
+          import re
+          import sys
+
+          env = os.environ
+          url = env.get("WEBHOOK", "")
+          if not url:
+              print("Slack notifications disabled (SLACK_WEBHOOK_URL is unset)")
+              sys.exit(0)
+          match = re.fullmatch(r"https://(hooks\.slack(?:-gov)?\.com)(/services/[a-zA-Z0-9_/-]+)", url)
+          if not match:
+              sys.exit("Invalid Slack webhook configuration")
+          repo = env["GITHUB_REPOSITORY"]
+          base = f"{env['GITHUB_SERVER_URL']}/{repo}"
+          if env["RELEASE"] == "success":
+              tag = env["GITHUB_REF_NAME"]
+              message = f"リリース完了 {repo} {tag}\n{base}/releases/tag/{tag}"
+          else:
+              failed = ", ".join(k for k in ("TEST", "PACKAGE", "RELEASE") if env[k] == "failure")
+              message = f"CI/CD 失敗 {repo} {env['GITHUB_SHA'][:8]} ({failed})\n{base}/actions/runs/{env['GITHUB_RUN_ID']}"
+          conn = http.client.HTTPSConnection(match[1], timeout=10)
+          try:
+              conn.request("POST", match[2], json.dumps({"text": message}), {"Content-Type": "application/json"})
+              if conn.getresponse().status != 200:
+                  sys.exit("Slack delivery failed")
+          except (OSError, http.client.HTTPException):
+              sys.exit("Slack connection failed")
+          finally:
+              conn.close()

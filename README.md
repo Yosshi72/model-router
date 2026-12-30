@@ -1,4 +1,4 @@
-# Model Router v0.25.1
+# Model Router v0.26.0
 
 日本語の依頼をローカルで分類し、現在の作業ディレクトリで対話版 Codex を起動します。分類に AI は使いません。
 
@@ -314,7 +314,25 @@ uv lock --check
 
 インストールテストは uv sync と同じキャッシュを使い、プロジェクト内の一時ディレクトリにオフラインで導入します。実アカウントへの送信はありません。
 
-### Slack 通知
+## GitHub Actions による CI/CD
+
+[CI and Release](.github/workflows/ci.yml) はブランチへの push、PR、v で始まるタグの push、手動実行で動きます。手動実行は GitHub の Actions → CI and Release → Run workflow から行えます。
+
+- Ubuntu 24.04 は Python 3.11〜3.15、macOS 15 Intel は Python 3.15 でテストします。zsh の有無と Intel ランナーの CPU を確認し、uv のロック確認・同期、インストール用キャッシュの準備後にオフラインで pytest を実行します。Codex の認証情報は不要です。
+- pyproject.toml、uv.lock、mr --version、README の表題、CHANGELOG と docs/HANDOVER.md の先頭の版、docs/ROADMAP.md の該当行を照合します。CHANGELOG の先頭は `## 0.26.0` のように版番号だけを見出しにし、本文に変更点を書きます。
+- Linux で wheel とソース配布物を作り、設定サンプルと zsh 補完の同梱、個人設定等の混入を検査します。それぞれを隔離環境にインストールしてバージョンとローカル分類を確認します。
+
+### リリース
+
+main の CI 成功を確認し、リリース対象のコミットに `v0.26.0` のような安定版タグを付けて push します。タグは pyproject.toml のバージョンに v を付けた文字列と完全一致させてください。タグ push 時に全検証を再実行し、すべて成功した場合のみ検証済み配布物と SHA256SUMS を GitHub Releases に公開します。リリース本文は CHANGELOG から抽出します。通常のブランチ push、PR、手動実行は公開しません。PyPI への送信はありません。
+
+公開ジョブだけに `contents: write` を付与します。タグを作成できる人をリポジトリのルールで制限することを推奨します。公開失敗時は Actions のログと Releases の既存タグ・下書きを確認してください。既存リリースは自動で上書きしません。
+
+### CI/CD の Slack 通知
+
+GitHub リポジトリの Settings → Secrets and variables → Actions → New repository secret で、`SLACK_WEBHOOK_URL` に通知用の Incoming Webhook URL を登録してください。未登録なら通知をスキップします。CI/CD 失敗時は失敗したジョブの区分と実行ログへのリンク、公開成功時はタグとリリースへのリンクを送信します。通常の CI 成功・キャンセル・外部フォークからの PR では通知しません。Webhook 配信に失敗すると通知ジョブに失敗が表示されます。既に完了した公開処理は取り消しません。
+
+### mr chat の Slack 通知
 
 通常の `mr chat` は、Codex の応答が完了したときと、承認待ちが既定の60秒に達したときに Slack へ通知できます。承認待ちには、変更を伴う依頼の送信確認と Codex の承認要求が含まれます。待機通知は確認ごとに1回です。Slack に送る内容は固定の状態メッセージです。
 
@@ -329,7 +347,7 @@ MR_SLACK_APPROVAL_WAIT_SECONDS=60
 
 ### Terminal・Herdr での手動確認
 
-1. `mr --version` で 0.25.1 を確認し、`mr chat --local` で「こんにちは」を送信します。背景色、余白、下部表示を確認します。挨拶と感謝以外は実送信の対象です。
+1. `mr --version` で 0.26.0 を確認し、`mr chat --local` で「こんにちは」を送信します。背景色、余白、下部表示を確認します。挨拶と感謝以外は実送信の対象です。
 2. 送信前に日本語の長文を入力し、上表の編集キーと Alt+Enter を試します。ペインを約30桁まで縮めて広げ、カーソル位置と下書きが保たれることを確認します。Ctrl+C で終了し、シェルの入力とエコーが正常か確認します。
 3. `NO_COLOR=1 mr chat --local` でも挨拶を試します。`/paste` で複数行を貼り付け、Ctrl+C で取り消してから `/exit` で終了します。
 4. **以降は実際の使用枠を消費します。** 許可した環境で `mr chat` を起動し、「READMEの内容を日本語の3列表とコード例で説明して」と依頼します。生成中に次の文を入力し、回答が重複せず下書きが残ることを確認します。幅を変えた次の回答で表の縦表示も確認します。
