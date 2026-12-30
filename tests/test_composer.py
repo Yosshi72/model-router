@@ -87,6 +87,12 @@ class EditingTests(unittest.TestCase):
             attrs[3] &= ~getattr(termios, "PENDIN", 0)
         self.assertEqual(self.before, after)
 
+    def test_dumb_terminal_exit(self):
+        self.start("import os; os.environ['TERM'] = 'dumb'\n" + LOCAL)
+        self.expect("› ")
+        self.type("/exit\r")
+        self.finish()
+
     def test_terminal_editing(self):
         self.start(LOCAL)
         for seq, result in [

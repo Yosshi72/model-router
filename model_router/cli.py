@@ -1,12 +1,15 @@
 """Local rule-based router for interactive Codex sessions."""
 import argparse
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 from .display import style
+from .history import history, track, PERIODS
+from .usage import DEFAULT_BUDGET
 from .routing import Decision, classify, choose, resolve
 
 PACKAGE = Path(__file__).resolve().parent
@@ -26,9 +29,18 @@ def valid_model(model):
     )
 
 
-def load_config(path, *, project=False):
+def load_config(path, *, project=False, budget=None):
     with path.open("rb") as stream:
         config = tomllib.load(stream)
+    if budget is not None:
+        values = config.get("budget", {})
+        if not isinstance(values, dict) or any(
+                k not in DEFAULT_BUDGET or type(v) is not type(DEFAULT_BUDGET[k])
+                for k, v in values.items()):
+            raise ConfigError("budget の項目または型が不正です")
+        budget.update(values)
+        if not 0 <= budget["critical_threshold"] <= budget["economy_threshold"] <= 100:
+            raise ConfigError("budget のしきい値が不正です")
     router = config.get("project" if project else "router", {})
     profiles = config.get("profiles", {})
     if not isinstance(router, dict) or not isinstance(profiles, dict):
@@ -51,6 +63,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="mr")
     parser.add_argument("--version", action="version", version=load_version())
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status").add_argument("--watch", action="store_true")
+    commands.add_parser("usage").add_argument("--period", choices=PERIODS, default="5h")
+    commands.add_parser("history").add_argument("--limit", type=int, default=20)
     for name in ("plan", "run", "chat", "doctor"):
         command = commands.add_parser(name, allow_abbrev=False)
         command.add_argument("--config", type=Path)
@@ -60,6 +75,7 @@ def main(argv=None):
             command.add_argument("--debug", action="store_true", help="判定経路を表示")
             command.add_argument("--local", action="store_true", help="挨拶と感謝にローカルで応答")
             if name == "chat":
+                command.add_argument("--eco", action="store_true", help="公式残量に応じて節約")
                 command.add_argument("--native", action="store_true", help="Codex 純正画面で起動時のみ選択")
                 command.add_argument("--resume", nargs="?", const=True, metavar="THREAD_ID",
                                      help="保存された会話を再開（ID 省略時は履歴から選択）")
@@ -69,6 +85,26 @@ def main(argv=None):
         if name in ("run", "chat"):
             command.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.command in ("history", "usage", "status"):
+        if args.command == "history" and not 1 <= args.limit <= 100000:
+            parser.error("--limit は 1〜100000 で指定してください")
+        try:
+            if args.command == "status":
+                from .status import status
+                return status(args.watch)
+            if args.command == "usage":
+                import os
+                from .chat import show_usage
+                os.environ.pop("MR_SLACK_WEBHOOK_URL", None)
+                show_usage(load_version(), period=args.period)
+            else:
+                history(args.limit)
+            return 0
+        except (sqlite3.Error, OSError):
+            print("履歴を取得できません", file=sys.stderr)
+            return 1
+    if args.command == "chat" and args.eco and (args.native or args.dry_run):
+        parser.error("--eco は通常の chat で使用してください")
     if args.command == "chat" and args.resume is not None:
         if args.resume is not True and (not args.resume or any(
                 c.isspace() or not c.isprintable() for c in args.resume)):
@@ -81,12 +117,13 @@ def main(argv=None):
     if args.config is None and not path.exists():
         path = ROOT / "config.example.toml"
     try:
-        default, profiles = load_config(path)
+        budget = DEFAULT_BUDGET.copy()
+        default, profiles = load_config(path, budget=budget)
         project_default = None
         local = Path.cwd() / ".model-router.toml"
         use_project = args.config is None and local.exists()
         if use_project:
-            project_default, overrides = load_config(local, project=True)
+            project_default, overrides = load_config(local, project=True, budget=budget)
             for name, values in overrides.items():
                 profiles.setdefault(name, {}).update(values)
         if args.command == "doctor":
@@ -109,8 +146,12 @@ def main(argv=None):
         def chat_style(text, role):
             return style(text, role) if args.command == "chat" and not args.native else text
 
-        def route(text, previous=None):
+        def route(text, previous=None, *, escalate=False, economy=False):
             decision = classify(text, args.profile, default, project_default, previous)
+            if economy:
+                decision = Decision("light", "eco", "節約モード・分類不能")
+            if escalate:
+                decision = Decision("deep", "escalation", "確認済みの再調査")
             settings = resolve(decision, profiles, args.model)
             profile = decision.profile
             if args.local and decision.reply and not args.model:
@@ -118,6 +159,7 @@ def main(argv=None):
             settings["profile"] = profile
             settings["rule"] = decision.rule
             settings["reason"] = decision.reason
+            settings["custom_model"] = bool(args.model)
             settings["manual"] = bool(args.model or args.profile)
             if args.debug:
                 configured = profiles.get(profile, {}).get("model")
@@ -144,6 +186,19 @@ def main(argv=None):
                       chat_style(f"[{decision.rule}] {decision.reason}{source} / {target}", "dim"), flush=True)
             return settings
 
+        def model_command(values):
+            if values:
+                if len(values) != 1 or values[0] not in ("auto", *PROFILES):
+                    print("/model [auto|light|standard|deep]")
+                    return
+                args.profile = None if values[0] == "auto" else values[0]
+                args.model = None
+            print("選択:", args.profile or "auto", args.model or "")
+            for profile in PROFILES:
+                decision = Decision(profile, "manual" if args.profile else "auto", "")
+                target = resolve(decision, profiles, args.model)
+                print(profile, target.get("model") or "既定", target.get("reasoning") or "既定")
+
         slack = None
 
         def confirm(text):
@@ -160,9 +215,10 @@ def main(argv=None):
             from .chat import interact
             from .slack import SlackNotifier
 
+            budget["enabled"] |= args.eco
             slack = SlackNotifier.from_env()
             with slack or nullcontext():
-                return interact(args.prompt, route, confirm, load_version(), args.resume, slack)
+                return interact(args.prompt, route, confirm, load_version(), args.resume, slack, budget, model_command)
 
         settings = route(args.prompt or "")
         if args.command == "plan" or args.dry_run:
@@ -182,7 +238,10 @@ def main(argv=None):
         if args.prompt is not None:
             cmd.extend(["--", args.prompt])
         try:
-            result = subprocess.run(cmd)
+            with track(settings, "native" if args.command == "chat" else "run") as run:
+                result = subprocess.run(cmd)
+                if result.returncode:
+                    run.update(completed=False, outcome=f"終了 {result.returncode}")
         except FileNotFoundError:
             print("Codex CLI が見つかりません", file=sys.stderr)
             return 127

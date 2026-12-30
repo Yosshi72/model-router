@@ -40,6 +40,122 @@ class ChatTests(unittest.TestCase):
         return [json.loads(c.args[0]) for c in self.process.stdin.write.call_args_list
                 if c.args[0].strip()]
 
+    def test_switch_without_sending(self):
+        self.resumed_thread()
+        item = dict(self.messages[1]["result"]["thread"], updatedAt=1)
+        for msg in self.messages[1:]:
+            msg["id"] += 2
+        self.messages[1:1] = [
+            {"id": 2, "result": {"thread": {"id": "first"}, "modelProvider": "openai", "model": "base"}},
+            {"id": 3, "result": {"data": [item]}},
+        ]
+        sent = self.run_chat(["/new", "/resume", "1", "/exit"])
+        self.assertEqual([m["method"] for m in sent[2:]],
+                         ["thread/start", "thread/list", "thread/read", "thread/resume"])
+
+    def test_private_history(self):
+        from model_router.history import database
+        self.turn(3)
+        self.run_chat(["README PRIVATE-TEXT", "/history", "/exit"])
+        with database() as db:
+            rows = db.execute("SELECT * FROM runs").fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["outcome"], "成功")
+            self.assertNotIn("PRIVATE-TEXT", str(tuple(rows[0])))
+        self.assertEqual(cli.main(["history", "--limit", "1"]), 0)
+        self.assertIn("成功", self.output.getvalue())
+
+    def test_usage_without_thread(self):
+        self.messages[1]["result"] = {"rateLimits": {"primary": {"usedPercent": 40},
+                                                     "secondary": {"usedPercent": 70}}}
+        sent = self.run_chat(["/usage", "/exit"])
+        self.assertEqual([m["method"] for m in sent], ["initialize", "initialized", "account/rateLimits/read"])
+        self.assertIn("残り 60%", self.output.getvalue())
+        self.assertIn("残り 30%", self.output.getvalue())
+        self.assertEqual(cli.main(["usage", "--period", "week"]), 0)
+        self.assertIn("168 時間", self.output.getvalue())
+        self.assertIn("公式使用枠  不明", self.output.getvalue())
+
+    @patch("model_router.chat.show_tree")
+    def test_confirmed_escalation_once(self, tree):
+        self.turn(3, extra=[{"method": "item/completed", "params": {
+            "threadId": "same", "turnId": "3", "item": {"type": "commandExecution",
+            "command": "uv run pytest", "exitCode": 1}}}])
+        self.turn(4)
+        sent = self.run_chat(["テスト", "y", "/retry", "/exit"])
+        self.assertEqual(len([m for m in sent if m["method"] == "turn/start"]), 2)
+        self.assertEqual(sent[-1]["params"]["effort"], "high")
+        self.assertIn("テスト失敗を検出", self.output.getvalue())
+        tree.assert_called_once()
+
+    @patch("model_router.chat.show_tree")
+    def test_decline_escalation(self, tree):
+        self.turn(3)
+        sent = self.run_chat(["テスト", "まだ直らない", "n", "/exit"])
+        self.assertEqual(len(sent), 4)
+        tree.assert_called_once()
+
+    def test_context_compact(self):
+        self.turn(3, extra=[{"method": "thread/tokenUsage/updated", "params": {
+            "threadId": "same", "turnId": "3", "tokenUsage": {
+                "last": {"totalTokens": 80}, "modelContextWindow": 100}}}])
+        self.messages.extend([
+            {"method": "turn/started", "params": {"threadId": "same", "turn": {"id": "c"}}},
+            {"id": 4, "result": {}},
+            {"method": "turn/completed", "params": {"threadId": "same", "turn": {
+                "id": "c", "status": "completed"}}},
+        ])
+        sent = self.run_chat(["テスト", "/context", "/compact", "y", "/context", "/exit"])
+        self.assertIn("約80%", self.output.getvalue())
+        self.assertIn("Context 不明", self.output.getvalue())
+        self.assertEqual(sent[-1]["method"], "thread/compact/start")
+
+    def test_handover_requires_confirmation(self):
+        self.resumed_thread()
+        self.turn(4)
+        sent = self.run_chat(["/summary", "n", "/handover", "y", "/exit"], "--resume", "same")
+        self.assertIn("HANDOVER.md", sent[-1]["params"]["input"][0]["text"])
+
+    def test_eco_stops_without_turn(self):
+        self.messages.append({"id": 3, "result": {"rateLimits": {
+            "primary": {"usedPercent": 2}, "secondary": {"usedPercent": 100}}}})
+        sent = self.run_chat(["テスト", "/exit"], "--eco")
+        self.assertEqual(sent[-1]["method"], "account/rateLimits/read")
+
+    def test_eco_confirm_and_toggle(self):
+        self.messages.append({"id": 3, "result": {"rateLimits": {"primary": {"usedPercent": 92}}}})
+        self.turn(4)
+        sent = self.run_chat(["/eco", "テスト", "n", "/eco", "テスト", "/exit"])
+        self.assertEqual([m["method"] for m in sent[3:]], ["account/rateLimits/read", "turn/start"])
+
+    def test_eco_fallback_only(self):
+        self.messages.append({"id": 3, "result": {"rateLimits": {"primary": {"usedPercent": 60}}}})
+        self.turn(4)
+        with patch.object(cli, "load_config", return_value=("standard", {})):
+            sent = self.run_chat(["xyz", "/exit"], "--eco")
+        self.assertEqual(sent[-1]["params"]["effort"], "low")
+
+    def test_profile_switch(self):
+        self.turn(3)
+        self.turn(4)
+        sent = self.run_chat(["/model deep", "README", "/model auto", "README", "/exit"])
+        self.assertEqual([m["params"]["effort"] for m in sent[-2:]], ["high", "low"])
+
+    def test_missing_limits_keeps_manual_profile(self):
+        self.messages.append({"id": 3, "error": {}})
+        self.turn(4)
+        sent = self.run_chat(["テスト", "/exit"], "--profile", "deep", "--eco")
+        self.assertEqual(sent[-1]["params"]["effort"], "high")
+        self.assertIn("残量不明", self.output.getvalue())
+
+    def test_cancel_picker_preserves_thread(self):
+        self.messages.append({"id": 3, "result": {"data": [
+            dict(id="other", cwd=str(Path.cwd()), modelProvider="openai", ephemeral=False,
+                 status={"type": "notLoaded"}, updatedAt=10)]}})
+        self.turn(4)
+        sent = self.run_chat(["/new", "/resume", "q", "README", "/exit"])
+        self.assertEqual(sent[-1]["params"]["threadId"], "same")
+
     def test_three_turns(self):
         for i in range(3, 6):
             self.turn(i)
@@ -339,7 +455,12 @@ class ChatTests(unittest.TestCase):
                          ["gpt-6-luna", "gpt-6.2-sol"])
         self.assertIn("replacement", self.output.getvalue())
 
-    def test_stream_duplicates_and_tool_details(self):
+        from model_router.history import database
+        with database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM runs WHERE model='replacement'").fetchone()[0], 1)
+
+    @patch("model_router.chat.show_tree")
+    def test_stream_duplicates_and_tool_details(self, tree):
         def event(method, **values):
             return dict(method=method, params=dict(threadId="same", turnId="3", **values))
 
@@ -353,7 +474,8 @@ class ChatTests(unittest.TestCase):
             event("item/completed", item=dict(tool, id="c", exitCode=1, status="failed")),
             {"method": "warning", "params": {"message": "重要な警告"}},
         ])
-        self.run_chat(["テスト", "/tools", "/exit"])
+        self.run_chat(["テスト", "n", "/tools", "/exit"])
+        tree.assert_called_once()
         output = self.output.getvalue()
         self.assertEqual(output.count("確定文"), 1)
         self.assertNotIn("未確定", output)

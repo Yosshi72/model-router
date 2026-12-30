@@ -19,16 +19,21 @@ from rich.console import Console
 from rich.text import Text
 from wcwidth import wcswidth
 
+from .git_info import branch_summary
 from .display import enabled, fit, shorten, visible
 
 HELP = """Enter 送信   Alt+Enter 改行   ↑↓ 行移動・履歴   Ctrl+C 中断
 Ctrl+A/E 行頭・行末   Ctrl+B/F 左右   Ctrl+W 単語削除   Ctrl+U/K 行頭・行末まで削除
+/new 新規会話   /resume 履歴から再開   /retry deep で再調査
+/history 実行履歴   /usage 使用量   /eco 節約切替   /status 稼働状況
+/context 使用状況   /compact 圧縮   /summary 要約   /handover 引き継ぎ
+/diff Git差分   /model [auto|light|standard|deep]   /clear 画面消去
 /paste 複数行を Ctrl+D で送信   /tools 直近の操作   /exit /quit 終了"""
 
 
-def status_line(columns, state, project, session, model, usage):
+def status_line(columns, state, project, session, model, usage, extra=()):
     fields = [state, "/help"]
-    for part in (project, model, session, usage):
+    for part in (project, *extra, model, session, usage):
         if part and wcswidth(" · ".join([*fields, part])) <= columns:
             fields.insert(-1, part)
     return fit(" · ".join(fields), columns)
@@ -38,6 +43,12 @@ class Composer:
     def __init__(self, reader):
         self.reader = reader
         self.project = visible(Path.cwd().name)
+        self.branch = branch_summary()
+        self.profile = ""
+        self.context = ""
+        self.count = ""
+        self.eco = ""
+        self.secondary = ""
         self.session = "新規"
         self.model = ""
         self.usage = "使用枠 不明"
@@ -81,7 +92,8 @@ class Composer:
         elif self.paste:
             state = "貼付 · Ctrl+D 送信"
         return status_line(self.size().columns, state, self.project, self.session,
-                           self.model, self.usage)
+                           self.model, self.usage, (self.eco, self.profile, self.branch,
+                                                    self.count, self.context, self.secondary))
 
     def progress(self):
         size = self.size()

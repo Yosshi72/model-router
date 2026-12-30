@@ -16,3 +16,9 @@ reasoning = "medium"
 [profiles.deep]
 model = "gpt-6.3-astra"
 reasoning = "high"
+
+[budget]
+enabled = false
+economy_threshold = 30
+critical_threshold = 10
+confirm_deep = true

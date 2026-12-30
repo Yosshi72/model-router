@@ -1,7 +1,9 @@
 """One local Codex App Server process and one thread per chat."""
 import json
 import os
+import re
 import subprocess
+import sqlite3
 import sys
 import termios
 import time
@@ -11,6 +13,10 @@ from pathlib import Path
 
 from .composer import Composer, HELP
 from .display import error, fit, markdown, style, user_block, visible, width
+from .status import live_chat, status, waiting
+from .git_info import show_tree, show_diff, branch_summary
+from .history import history, track, statistics
+from .usage import describe, DEFAULT_BUDGET, budget_action
 from .herdr import HerdrReporter
 from .tool_log import ToolLog, tool_info
 
@@ -67,7 +73,7 @@ def confirm_once(message, slack=None):
     if os.isatty(0):
         termios.tcflush(0, termios.TCIFLUSH)
     try:
-        with slack.approval() if slack else nullcontext():
+        with waiting(), (slack.approval() if slack else nullcontext()):
             return input(style(message, "warning")).lower() == "y"
     except EOFError:
         return False
@@ -94,7 +100,10 @@ class Server:
         self.tools = ToolLog()
         self.process = process
         self.serial = 0
+        self.limits = {}
         self.thread = None
+        self.tokens = {}
+        self.turn_count = 0
         self.pending = []
         self.changes = {}
 
@@ -142,10 +151,13 @@ class Server:
             message = "\n".join(visible(p[k]) for k in ("message", "summary", "details", "path") if p.get(k))
             print(style("警告  " + message, "warning"), flush=True)
         elif method == "account/rateLimits/updated":
-            limits = p["rateLimits"]
+            limits = self.limits = p.get("rateLimits") or {}
             if limits.get("rateLimitReachedType"):
                 error("使用制限に到達しました")
             primary = limits.get("primary")
+            if self.ui:
+                other = limits.get("secondary")
+                self.ui.secondary = f"副枠 使用 {other['usedPercent']}%" if other else ""
             if self.ui and primary:
                 minutes = primary.get("windowDurationMins")
                 period = f"{minutes}分枠" if minutes else "主枠"
@@ -154,9 +166,24 @@ class Server:
             return False
         return True
 
-    def start(self, version, resume_id=None):
+    def initialize(self, version):
         self.request("initialize", {"clientInfo": {"name": "model_router", "version": version}})
         self.send({"method": "initialized", "params": {}})
+
+    def read_limits(self):
+        result = self.request("account/rateLimits/read", {})
+        if self.ui:
+            self.ui.usage = "使用枠 不明"
+        self.notice({"method": "account/rateLimits/updated", "params": result})
+        if result.get("ordinaryUsageAllowed") is False:
+            self.limits = dict(self.limits, unavailable=True)
+        return self.limits
+
+    def start(self, version, resume_id=None):
+        self.initialize(version)
+        self.open_thread(resume_id)
+
+    def open_thread(self, resume_id):
         cwd = str(Path.cwd())
         if resume_id is True:
             resume_id = self.choose_thread(cwd)
@@ -172,15 +199,43 @@ class Server:
         if info["modelProvider"] != "openai":
             raise ChatError("既定の OpenAI プロバイダーのみ使用できます")
         thread = info["thread"]
+        self.tokens = {}
+        self.turn_count = 0
+        self.opened = time.monotonic()
+        self.pending.clear()
+        self.tools = ToolLog()
         self.thread = thread["id"]
         self.model = info["model"]
         self.effort = info.get("reasoningEffort")
         self.defaults = {}
         if self.ui:
+            self.ui.profile = self.ui.count = self.ui.context = ""
             self.ui.session = "再開" if resume_id else "接続中"
             self.ui.model = visible(self.model)
         if not thread.get("ephemeral"):
             print(style(f"スレッド ID: {visible(self.thread)}", "dim"), flush=True)
+
+    def context(self):
+        last = (self.tokens.get("last") or {}).get("totalTokens")
+        maximum = self.tokens.get("modelContextWindow")
+        if isinstance(last, int) and maximum:
+            return f"Context 約{last/maximum:.0%} ({last}/{maximum})"
+        return "Context 不明"
+
+    def compact(self):
+        self.request("thread/compact/start", {"threadId": self.thread})
+        self.tokens = {}
+        self.tools = ToolLog()
+        self.changes.clear()
+        self.test_failed = False
+        self.infra_failure = False
+        print("会話を圧縮中…", flush=True)
+        result = self.follow(None)
+        if result["status"] == "interrupted":
+            raise KeyboardInterrupt
+        if self.ui:
+            self.ui.context = self.context().split(" (")[0]
+        print("会話を圧縮しました")
 
     def choose_thread(self, cwd):
         params = {
@@ -282,11 +337,14 @@ class Server:
 
     def turn(self, text, settings):
         # Overrides persist on the thread. Restore defaults explicitly on every turn.
-        model = settings.get("model") or self.model
+        model = self.actual_model = settings.get("model") or self.model
         effort = settings.get("reasoning") or self.default_effort(model)
         self.tools = ToolLog()
         self.changes.clear()
+        self.test_failed = False
+        self.infra_failure = False
         if self.ui:
+            self.ui.profile = settings["profile"]
             self.ui.model = f"{visible(model)} · {visible(effort)}"
             mode = "手動" if settings["manual"] else "自動"
             info = f"Router: {settings['profile']} · {effort} · {mode} · {settings['reason']}"
@@ -326,7 +384,11 @@ class Server:
 
         if result["status"] == "interrupted":
             raise KeyboardInterrupt
+        self.turn_count += 1
         if self.ui:
+            self.ui.count = f"{self.turn_count}ターン"
+            self.ui.context = self.context().split(" (")[0]
+            self.ui.branch = branch_summary()
             # Signal that the turn ended and the composer is ready for input.
             print("\a", end="", flush=True)
         if self.herdr:
@@ -350,12 +412,18 @@ class Server:
             p = msg.get("params", {})
             if p.get("threadId") != self.thread:
                 return True
+            nonlocal turn
+            if turn is None and method == "turn/started":
+                turn = p["turn"]["id"]
+                return True
             if method == "turn/completed":
-                return p["turn"]["id"] != turn
+                return turn is not None and p["turn"]["id"] != turn
             if p.get("turnId") != turn:
                 return True
             item = p.get("item", {})
-            if method == "item/agentMessage/delta" and self.ui:
+            if method == "thread/tokenUsage/updated":
+                self.tokens = p["tokenUsage"]
+            elif method == "item/agentMessage/delta" and self.ui:
                 key = p["itemId"]
                 if key not in completed:
                     previews[key] = (previews.get(key, "") + p["delta"])[-4096:]
@@ -372,6 +440,10 @@ class Server:
                             self.ui.activity = f"{label}  {detail}"
                     else:
                         failure = self.tools.record(item, label, detail)
+                        if item["type"] == "commandExecution" and re.search(
+                                r"\b(pytest|unittest|npm test|cargo test|go test|vitest|jest)\b",
+                                item.get("command", "")):
+                            self.test_failed = item.get("exitCode") == 1
                         if self.ui:
                             self.ui.activity = self.tools.summary()
                         if failure:
@@ -402,6 +474,7 @@ class Server:
                 reason = failure_label(details.get("codexErrorInfo")) or reported_failure or "原因不明"
                 raise ChatError(f"ターンに失敗しました（{reason}）")
             if method == "error":
+                self.infra_failure = True
                 reason = failure_label((p.get("error") or {}).get("codexErrorInfo"))
                 if p.get("willRetry") is False:
                     reported_failure = reason or reported_failure
@@ -421,14 +494,14 @@ class Server:
                     self.ui.preview = next(reversed(previews.values()), "")
                 print("\n" + markdown(item["text"]), flush=True)
             elif method == "model/rerouted":
-                target = visible(p["toModel"])
+                target = self.actual_model = visible(p["toModel"])
                 if self.ui:
                     self.ui.model = target
                 print(style("Codex がモデルを変更しました:", "warning"), target)
 
 
 @contextmanager
-def session(version, resume_id=None, ui=None, herdr=None, slack=None):
+def connection(ui=None, herdr=None, slack=None):
     process = subprocess.Popen(
         ["codex", "app-server", "--forced-login-method", "chatgpt", "--listen", "stdio://"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8",
@@ -436,7 +509,6 @@ def session(version, resume_id=None, ui=None, herdr=None, slack=None):
     with process:
         try:
             server = Server(process, ui, herdr, slack)
-            server.start(version, resume_id)
             yield server
         finally:
             process.stdin.close()
@@ -450,7 +522,48 @@ def session(version, resume_id=None, ui=None, herdr=None, slack=None):
                     process.kill()
 
 
-def interact(initial, route, confirm, version, resume_id=None, slack=None):
+@contextmanager
+def session(version, resume_id=None, ui=None, herdr=None, slack=None):
+    with connection(ui, herdr, slack) as server:
+        server.start(version, resume_id)
+        yield server
+
+
+def show_usage(version, server=None, period="5h"):
+    statistics(period)
+    try:
+        if server:
+            limits = server.read_limits()
+        else:
+            with connection() as temporary:
+                temporary.initialize(version)
+                limits = temporary.read_limits()
+    except (ChatError, OSError, KeyError, TypeError, ValueError):
+        limits = {}
+    print(describe(limits))
+
+
+def economy_check(server, budget, settings, slack):
+    if not budget["enabled"]:
+        return "allow"
+    try:
+        limits = server.read_limits()
+    except ChatError:
+        limits = {}
+    action = budget_action(limits, settings, budget)
+    print(describe(limits))
+    if action == "unknown":
+        print("残量不明のため通常の判定を使用します")
+    if action == "stop":
+        error("使用枠の上限に達したため送信しません")
+    if action == "confirm" and not confirm_once(
+            f"残量が少なくなっています。{settings['profile']} で続けますか？ [y/N] ", slack):
+        return "stop"
+    return action
+
+
+def interact(initial, route, confirm, version, resume_id=None, slack=None, budget=None, model_command=None):
+    budget = dict(budget or DEFAULT_BUDGET)
     if not sys.stdin.isatty():
         error("mr chat は対話端末で起動してください")
         return 2
@@ -458,20 +571,23 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None):
     herdr = HerdrReporter.from_env()
     if herdr:
         herdr.report("idle")
-    if not interactive:
+    if not interactive and os.getenv("TERM") != "dumb":
         enable_line_editing()
     print(style("Model Router", "strong"), style(f"v{version} · /help", "dim"), flush=True)
     prompt = initial
     server = None
     previous = None
+    can_retry = False
     try:
-        with ExitStack() as stack:
+        with ExitStack() as stack, live_chat() as live:
             ui = Composer(stack.enter_context(ThreadPoolExecutor(max_workers=1))) if interactive else None
             if resume_id is not None:
                 server = stack.enter_context(session(version, resume_id, ui, herdr, slack))
             while True:
                 if prompt is None:
                     try:
+                        if ui:
+                            ui.eco = "ECO" if budget["enabled"] else ""
                         prompt = ui.read() if ui else input("› ")
                     except EOFError:
                         return 0
@@ -479,17 +595,103 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None):
                 command = text.strip()
                 if command in ("/exit", "/quit"):
                     return 0
-                if command == "/paste":
+                if command in ("/new", "/resume"):
+                    target = True if command == "/resume" else None
+                    try:
+                        if server:
+                            server.open_thread(target)
+                        else:
+                            server = stack.enter_context(session(version, target, ui, herdr, slack))
+                    except ResumeCancelled:
+                        continue
+                    live.set("入力待ち", "")
+                    previous = None
+                    can_retry = False
+                    print("会話を切り替えました")
+                    continue
+                if command == "/diff":
+                    show_diff()
+                    if ui:
+                        ui.branch = branch_summary()
+                    continue
+                if command == "/clear":
+                    if interactive:
+                        print("\033[2J\033[H", end="", flush=True)
+                    continue
+                words = command.split()
+                if words[:1] == ["/model"] and model_command:
+                    model_command(words[1:])
+                    if len(words) > 1:
+                        can_retry = False
+                    continue
+                if len(words) > 1 and words[0] in (
+                        "/eco", "/new", "/resume", "/history", "/usage", "/status", "/diff",
+                        "/context", "/retry", "/compact", "/summary", "/handover", "/clear", "/tools", "/exit", "/quit", "/paste", "/help"):
+                    print("このコマンドは引数を取りません。/help で使い方を確認してください")
+                    continue
+                if command == "/eco":
+                    budget["enabled"] = not budget["enabled"]
+                    print("節約モード", "ON" if budget["enabled"] else "OFF")
+                    continue
+                if command == "/context":
+                    if server:
+                        elapsed = int(time.monotonic() - server.opened)
+                        print(f"{server.context()} · 今回 {server.turn_count}ターン · {elapsed}秒")
+                    else:
+                        print("会話は未開始です")
+                    continue
+                if command == "/compact":
+                    if not server:
+                        print("会話は未開始です")
+                    elif confirm_once("使用枠を消費する可能性があります。会話を圧縮しますか？ [y/N] ", slack):
+                        if economy_check(server, budget, {"profile": "deep", "rule": "compact",
+                                                          "manual": False}, slack) != "stop":
+                            live.set("圧縮中")
+                            server.compact()
+                            live.set("入力待ち")
+                    continue
+                retry = command == "/retry"
+                if command in ("/handover", "/summary"):
+                    if not server:
+                        print("会話は未開始です")
+                        continue
+                    text = "この会話の目的、差分、テスト結果、未解決事項、次の作業を秘密情報を除いて日本語で要約してください。"
+                    if command == "/handover":
+                        text += ("既存内容を保持し、既存の docs/HANDOVER.md またはルートの HANDOVER.md に追記し、"
+                                 "どちらもない場合は docs/HANDOVER.md を作成してください。他のファイルは変更しないでください。")
+                    else:
+                        text += "ファイルは変更しないでください。"
+                    print(text)
+                    if not confirm_once("Codex に依頼しますか？ [y/N] ", slack):
+                        continue
+                elif retry:
+                    if not can_retry:
+                        print("昇格できる直前の依頼がありません")
+                        continue
+                    text = ("直前の依頼が未解決です。現在の差分と失敗原因を確認してから、"
+                            "未完了の部分だけを再調査してください。既に行った操作を繰り返さないでください。")
+                elif command == "/paste":
                     try:
                         text = ui.read(paste=True) if ui else read_paste()
                     except KeyboardInterrupt:
                         print(style("複数行入力を取り消しました", "dim"))
                         continue
+                elif command in ("/usage", "/history", "/status"):
+                    try:
+                        if command == "/status":
+                            status()
+                        elif command == "/usage":
+                            show_usage(version, server)
+                        else:
+                            history()
+                    except (OSError, sqlite3.Error):
+                        error("履歴を取得できません")
+                    continue
                 elif command == "/tools":
                     entries = server.tools.entries if server else []
                     print(style("\n".join(entries) or "操作記録はありません", "dim"))
                     continue
-                elif command.startswith("/") and len(command.split()) == 1:
+                elif command.startswith("/") and len(words) == 1:
                     print(style(HELP, "dim"))
                     continue
                 if not text.strip() or "\0" in text:
@@ -499,10 +701,17 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None):
                 except UnicodeEncodeError:
                     error("入力に不正な Unicode 文字があります。送信せずに破棄しました。再入力してください")
                     continue
+                unresolved = can_retry and re.fullmatch(
+                    r"(?:まだ直らない|まだ直っていない|同じエラー|解決していない)[。！!]*", command)
+                escalate = retry or unresolved
+                if escalate:
+                    show_tree()
+                    if not confirm_once("deep で直前の問題を再調査しますか？ [y/N] ", slack):
+                        continue
                 if ui:
                     ui.buffer.history.append_string(text)
                     print("\n" + user_block(text, width()) + "\n", flush=True)
-                settings = route(text, previous)
+                settings = route(text, previous, escalate=True) if escalate else route(text, previous)
                 if "reply" in settings:
                     if ui:
                         print(style("ローカル  ", "dim") + visible(settings["reply"]), flush=True)
@@ -515,7 +724,29 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None):
                     continue
                 if server is None:
                     server = stack.enter_context(session(version, ui=ui, herdr=herdr, slack=slack))
-                server.turn(text, settings)
+                action = economy_check(server, budget, settings, slack)
+                if action == "stop":
+                    continue
+                if action == "light":
+                    settings = route(text, previous, economy=True)
+                    print("節約モードで light を選択しました")
+                live.set("実行中", settings["profile"])
+                with track(settings, "chat") as run:
+                    try:
+                        server.turn(text, settings)
+                        run["model"] = server.actual_model
+                        if server.test_failed:
+                            run.update(completed=False, outcome="テスト失敗")
+                    except ChatError as exc:
+                        run["outcome"] = next((label for label in ERROR_LABELS.values()
+                                               if label in str(exc)), "失敗")
+                        raise
+                live.set("入力待ち")
+                can_retry = (not settings["manual"] and settings["profile"] != "deep"
+                             and settings["rule"] != "conversation" and not server.infra_failure)
+                if can_retry and server.test_failed:
+                    print("テスト失敗を検出しました。")
+                    prompt = "/retry"
                 if slack:
                     slack.send("タスクが完了しました。次の入力を待っています。")
                 if settings["rule"] != "conversation":
