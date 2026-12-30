@@ -1,4 +1,7 @@
 # ChatGPTからの引き継ぎ
+## v0.9.1
+TikTok のログを含む依頼が light に落ちる現象を再現し、分類ルールと回帰テストを追加。social-downloader のブラウザ中断原因は未確認。
+
 ## v0.9.0
 通常の `mr chat` に Slack Incoming Webhook 通知を追加。Codex ターンの正常完了と、送信確認・Codex 承認の待機時間超過を通知する。既定の待機時間は60秒。設定は README を参照。Webhook URL は起動時にプロセス環境から取り除き、子プロセスへ引き継がない。pytest 92件・69サブテストとオフラインのロックファイル確認に成功。Slack 実チャンネルへの配信は未確認。
 

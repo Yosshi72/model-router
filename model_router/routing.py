@@ -44,6 +44,7 @@ RULES = [
     ("deep", "migration", "データ移行",
      r"(?:db|データ|database|postgres|sqlite|mysql).{0,60}移行|マイグレーション|\bmigrat(?:e|ing|ions?)\b|data transfer"),
     ("deep", "analysis", "根本原因・難解な障害",
+     r"(?:エラー|不具合|バグ)(?:が|は)?(?:まだ)?(?:未解決|解決されていない|解決していない|直っていない|再発)|"
      r"根本原因|障害|(?:複雑|難解|再現困難|断続的).{0,30}(?:バグ|不具合|エラー)|"
      r"root[ -]cause|(?:complex|intermittent|elusive|hard.to.reproduce).{0,40}(?:bug|failure|issue|crash)|outage|deadlock|デッドロック"),
     ("deep", "architecture", "広範な設計変更",
@@ -60,6 +61,8 @@ RULES = [
     ("light", "simple", "簡単な説明",
      r"^(?:please )?explain (?!.*(?:and fix|and implement))|^(?!.*(?:追加|実装|修正して)).{1,60}説明して(?:ください)?[?。!]*$"),
     ("standard", "development", "機能追加・テスト・修正",
+     r"エラー(?:に(?:なる|なった)|が(?:出る|発生)|を?(?:解決|修正|直し))|"
+     r"(?s:(?:エラー|\[error\]|\bexit\s+[1-9]\d*\b).*(?:解決して|修正して|直して))|"
      r"crud|テスト|機能.{0,8}追加|追加.{0,8}機能|実装|バグ|不具合|設計変更|"
      r"\b(?:tests?|testing|implement(?:ation)?|bugs?|bugfix|fix|debug|(?:add|build|create|develop) .{0,35}(?:features?|support|functionality|endpoint|api|button|export))\b"),
     ("light", "documents", "文書・説明・コマンド",

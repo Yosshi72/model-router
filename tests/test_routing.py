@@ -6,6 +6,19 @@ from model_router.routing import classify, resolve
 
 
 class RoutingTests(unittest.TestCase):
+    def test_error_log_routing(self):
+        report = (
+            "tiktokのpick downloadを実行したらエラーになる．[SELECT] 候補 1019件\n"
+            "[ERROR] ブラウザ選別が中断されました。--select で再開してください（必要なら --selection-terminal）\n"
+            "タスク終了: exit 1\nEnter でダッシュボードへ戻る... これを解決して．"
+        )
+        unresolved = "エラーが解決されていない．" + report
+        self.assertEqual(classify(unresolved).profile, "deep")
+        self.assertEqual(classify(unresolved, explicit="light").profile, "light")
+        self.assertEqual(classify(report).profile, "standard")
+        self.assertEqual(classify("[ERROR] 中断\nexit 1\nこれを解決して").profile, "standard")
+        self.assertEqual(classify("エラーの意味を教えて").profile, "light")
+
     def test_bilingual(self):
         cases = {
             "light": [
