@@ -115,19 +115,24 @@ def main(argv=None):
         if args.command == "config" and args.action != "show":
             return update_config(args, target, path, PACKAGE / "config.example.toml")
         explicit_path = getattr(args, "config", None)
-        path = explicit_path or path
-        budget = DEFAULT_BUDGET.copy()
-        context = DEFAULT_CONTEXT.copy()
-        default, profiles = load_config(path, budget=budget, context=context)
-        project_default = None
         local = Path.cwd() / ".model-router.toml"
-        use_project = explicit_path is None and local.exists()
-        if args.command == "config":
-            show_config(path, default, profiles, budget, context)
-        if use_project:
-            project_default, overrides = load_config(local, project=True, budget=budget, context=context)
-            for name, values in overrides.items():
-                profiles.setdefault(name, {}).update(values)
+
+        def read_settings():
+            source = explicit_path or (target if target.exists() else ROOT / "config.example.toml")
+            limits = DEFAULT_BUDGET.copy()
+            thresholds = DEFAULT_CONTEXT.copy()
+            base, models = load_config(source, budget=limits, context=thresholds)
+            if args.command == "config":
+                show_config(source, base, models, limits, thresholds)
+            project, changes = None, None
+            if explicit_path is None and local.exists():
+                project, changes = load_config(local, project=True, budget=limits, context=thresholds)
+                for name, values in changes.items():
+                    models.setdefault(name, {}).update(values)
+            return source, base, models, project, changes, limits, thresholds
+
+        path, default, profiles, project_default, overrides, budget, context = read_settings()
+        use_project = overrides is not None
         if args.command == "config":
             if use_project:
                 show_config(local, project_default or default, profiles, budget, context, project=True)
@@ -203,6 +208,9 @@ def main(argv=None):
                     return
                 args.profile = None if values[0] == "auto" else values[0]
                 args.model = None
+            print("設定:", path)
+            if use_project:
+                print("プロジェクト:", local)
             print("選択:", args.profile or "auto", args.model or "")
             for profile in PROFILES:
                 decision = Decision(profile, "manual" if args.profile else "auto", "")
@@ -225,12 +233,34 @@ def main(argv=None):
             from .chat import LAST, interact
             from .slack import SlackNotifier
 
+            def refresh(current_budget, current_context):
+                nonlocal path, default, profiles, project_default, overrides, use_project
+                try:
+                    updated = read_settings()
+                except (OSError, ValueError) as exc:
+                    detail = str(exc) if isinstance(exc, ConfigError) else type(exc).__name__
+                    print(f"設定を読み込めません（{detail}）。送信せずに停止しました。"
+                          "設定を修正して再入力してください。", file=sys.stderr)
+                    return False
+                path, default, profiles, project_default, overrides, limits, thresholds = updated
+                use_project = overrides is not None
+                current_context.update(thresholds)
+                if args.auto_eco or args.eco or current_budget.get("manual_mode"):
+                    limits.pop("enabled")
+                    limits.pop("auto_eco")
+                elif limits["auto_eco"]:
+                    limits["enabled"] = False
+                if not limits.get("auto_eco", current_budget["auto_eco"]):
+                    current_budget.pop("active", None)
+                current_budget.update(limits)
+                return True
+
             budget["auto_eco"] = args.auto_eco or (budget["auto_eco"] and not args.eco)
             budget["enabled"] = (budget["enabled"] or args.eco) and not budget["auto_eco"]
             slack = SlackNotifier.from_env()
             with slack or nullcontext():
                 return interact(args.prompt, route, confirm, load_version(), LAST if args.last else args.resume,
-                                slack, budget, model_command, context)
+                                slack, budget, model_command, context, refresh)
 
         settings = route(args.prompt or "")
         if args.command == "plan" or args.dry_run:

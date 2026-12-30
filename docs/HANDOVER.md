@@ -1,4 +1,7 @@
 # ChatGPTからの引き継ぎ
+## v0.25.1
+mr chat が起動時に読んだ設定を使い続ける問題を修正。通常チャットは次の依頼・/model・/compact で再読込。再開直後の表示と Router 行も修正。既存の v0.25.0 以前のプロセスは一度再起動が必要。light を Luna から Sol に変更するテストで同一スレッドの turn/start をモック検証。実設定の light は gpt-6.2-sol / low で自動・手動の dry-run とも一致。pytest 163件・69サブテスト、uv lock --offline --check 成功。Codex 側での実際のモデル割り当ては未確認。
+
 ## v0.25.0
 mr config show / edit / set / reset、mr models、zsh 補完を実装。設定の検証と保存は model_router/settings.py に集約。プロジェクト上書きは表示のみで変更先は共通設定。標準的な TOML テーブル形式以外は edit で変更する。CLI 0.180.0 の同梱カタログで models の表示を確認。アカウント別利用可否と Linux での手動受入は未確認。オフライン pytest 161件・69サブテスト、uv lock --check 成功。一時コピーで通常・編集可能インストールの両方で set → plan → reset を確認。ユーザーの config.toml は変更していない。
 

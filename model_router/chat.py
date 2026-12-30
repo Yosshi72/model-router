@@ -224,7 +224,7 @@ class Server:
         if self.ui:
             self.ui.profile = self.ui.count = self.ui.context = ""
             self.ui.session = "再開" if resume_id else "接続中"
-            self.ui.model = visible(self.model)
+            self.ui.model = "次の依頼で選択"
         remember_thread(None if thread.get("ephemeral") else self.thread)
         if not thread.get("ephemeral"):
             print(style(f"スレッド ID: {visible(self.thread)}", "dim"), flush=True)
@@ -375,7 +375,7 @@ class Server:
             self.ui.profile = settings["profile"]
             self.ui.model = f"{visible(model)} · {visible(effort)}"
             mode = "手動" if settings["manual"] else "自動"
-            info = f"Router: {settings['profile']} · {effort} · {mode} · {settings['reason']}"
+            info = f"Router: {settings['profile']} · {visible(model)} · {effort} · {mode} · {settings['reason']}"
             print(style(fit(info, width()), "dim"), flush=True)
             self.ui.started = time.monotonic()
         if self.herdr:
@@ -640,7 +640,8 @@ def recovery_menu(row):
             raise ResumeCancelled
 
 
-def interact(initial, route, confirm, version, resume_id=None, slack=None, budget=None, model_command=None, context=None):
+def interact(initial, route, confirm, version, resume_id=None, slack=None, budget=None, model_command=None, context=None,
+             refresh=None):
     context = context or DEFAULT_CONTEXT
     budget = dict(budget or DEFAULT_BUDGET)
     if not sys.stdin.isatty():
@@ -702,12 +703,17 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
                     continue
                 words = command.split()
                 if words[:1] == ["/model"] and model_command:
+                    if refresh and not refresh(budget, context):
+                        continue
                     model_command(words[1:])
+                    if ui:
+                        ui.profile = ""
+                        ui.model = "次の依頼で選択"
                     if len(words) > 1:
                         can_retry = False
                     continue
                 if command == "/eco auto":
-                    budget.update(auto_eco=True, enabled=False, active=False)
+                    budget.update(auto_eco=True, enabled=False, active=False, manual_mode=True)
                     print("自動節約モードを有効にしました")
                     continue
                 if len(words) > 1 and words[0] in (
@@ -717,7 +723,7 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
                     continue
                 if command == "/eco":
                     enabled = not (budget["auto_eco"] or budget["enabled"])
-                    budget.update(enabled=enabled, auto_eco=False, active=False)
+                    budget.update(enabled=enabled, auto_eco=False, active=False, manual_mode=True)
                     print("節約モード", "ON" if budget["enabled"] else "OFF")
                     continue
                 if command == "/context":
@@ -728,6 +734,8 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
                         print("会話は未開始です")
                     continue
                 if command == "/compact":
+                    if refresh and not refresh(budget, context):
+                        continue
                     if not server:
                         print("会話は未開始です")
                     elif confirm_once("使用枠を消費する可能性があります。会話を圧縮しますか？ [y/N] ", slack):
@@ -789,6 +797,8 @@ def interact(initial, route, confirm, version, resume_id=None, slack=None, budge
                     text.encode("utf-8")
                 except UnicodeEncodeError:
                     error("入力に不正な Unicode 文字があります。送信せずに破棄しました。再入力してください")
+                    continue
+                if refresh and not refresh(budget, context):
                     continue
                 unresolved = can_retry and re.fullmatch(
                     r"(?:まだ直らない|まだ直っていない|同じエラー|解決していない)[。！!]*", command)

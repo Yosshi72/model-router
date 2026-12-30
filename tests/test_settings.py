@@ -122,3 +122,65 @@ def test_models_only_visible_supported(config, capsys):
         assert cli.main(["models"]) == 2
         run.side_effect = FileNotFoundError()
         assert cli.main(["models"]) == 127
+
+
+def test_running_chat_reloads_light_before_model_and_turn(config, capsys):
+    from contextlib import contextmanager
+    from model_router.chat import Server
+
+    config.write_text('[profiles.light]\nmodel="gpt-6-luna"\nreasoning="low"')
+    project = config.parent / ".model-router.toml"
+    sent = []
+
+    @contextmanager
+    def fake_session(*args, **kwargs):
+        server = Server(None)
+        server.thread = "original"
+        server.model = "gpt-6-luna"
+        server.request = lambda method, params: sent.append((method, params)) or {"turn": {"id": "mock"}}
+        server.follow = lambda turn: {"status": "completed"}
+        yield server
+
+    def prompts():
+        yield "README"
+        config.write_text('[profiles.light]\nmodel="gpt-6.2-sol"\nreasoning="low"')
+        yield "/model"
+        yield "README"
+        project.write_text('[profiles.light]\nreasoning="invalid"')
+        yield "送信しない"
+        project.write_text('[profiles.light]\nreasoning="medium"')
+        yield "README"
+        project.unlink()
+        yield "README"
+        yield "/exit"
+
+    with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=False), \
+            patch("builtins.input", side_effect=prompts()), patch("model_router.chat.session", fake_session):
+        assert cli.main(["chat"]) == 0
+    output = capsys.readouterr()
+    assert "light gpt-6.2-sol low" in output.out
+    assert "設定を読み込めません" in output.err
+    assert all(method == "turn/start" and params["threadId"] == "original" for method, params in sent)
+    assert [(p["model"], p["effort"]) for _, p in sent] == [
+        ("gpt-6-luna", "low"), ("gpt-6.2-sol", "low"),
+        ("gpt-6.2-sol", "medium"), ("gpt-6.2-sol", "low"),
+    ]
+
+
+def test_reloaded_config_respects_explicit_options(config, capsys):
+    custom = config.with_name("custom.toml")
+    custom.write_text('[profiles.light]\nmodel="gpt-6-luna"\nreasoning="low"')
+    config.write_text('[profiles.light]\nreasoning="medium"')
+
+    def prompts():
+        custom.write_text('[profiles.light]\nmodel="gpt-6.2-sol"\nreasoning="high"')
+        yield "/model"
+        yield "/model auto"
+        yield "/exit"
+
+    with patch("sys.stdin.isatty", return_value=True), patch("sys.stdout.isatty", return_value=False), \
+            patch("builtins.input", side_effect=prompts()):
+        assert cli.main(["chat", "--config", str(custom), "--model", "pinned"]) == 0
+    output = capsys.readouterr().out
+    assert "light pinned high" in output
+    assert "light gpt-6.2-sol high" in output
