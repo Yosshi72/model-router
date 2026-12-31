@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 0.26.1
+
+- Ubuntu 26.04（x64）を回帰テストに追加。Ubuntu 24.04 と同じ Python 3.11〜3.15 を検証。
+
 ## 0.26.0
 
 - GitHub Actions で push・PR 時に Linux と Intel Mac の回帰テストを実施。

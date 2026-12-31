@@ -1,4 +1,7 @@
 # ChatGPTからの引き継ぎ
+## v0.26.1
+Ubuntu 26.04 を CI のテスト行列に追加。Ubuntu 24.04 と macOS Intel を維持し、配布物の作成・公開は従来どおり Ubuntu 24.04 で1回だけ実施。pytest 173件・69サブテストと行列11通りの構成確認に成功。actionlint v1.7.12 は ubuntu-26.04 の未知ラベル警告のみ。GitHub 上での実行は未確認。
+
 ## v0.26.0
 .github/workflows/ci.yml に Linux・macOS Intel の回帰テスト、バージョン照合、GitHub Release 作成、Slack 通知を集約。リリース前に配布物を検証する。Actions 上での初回受入は main への push 後。リリース公開はタグ push で実行。Slack は GitHub の SLACK_WEBHOOK_URL が必要で、ローカルの .env は使用しない。
 Intel Mac・Python 3.15.3 で pytest 173件・69サブテスト、uv lock --check、actionlint、両配布物のインストールと SHA256SUMS 照合に成功。Slack はモック、公開コマンドは模擬 gh でタグ移動時の停止と引数を確認。GitHub 上の各ランナー、実リリース、Slack 実送信は未確認。

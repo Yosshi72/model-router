@@ -87,3 +87,7 @@ mr config show で共通・プロジェクト適用後の設定と自動選択�
 ## v0.26.0
 
 ブランチ push・PR・手動実行・v タグ push で Linux と macOS Intel のテストと配布物検証を行う。バージョン一致と全ジョブの成功を確認したタグ push だけで GitHub Release を作成する。CI/CD の失敗と公開成功は Secrets が設定済みの場合のみ Slack 通知する。外部フォークの PR は通知対象外。
+
+## v0.26.1
+
+回帰テストは Ubuntu 24.04 と Ubuntu 26.04 の各 Python 3.11〜3.15、macOS 15 Intel の Python 3.15 の計11環境で実行する。リリースは全環境の成功を条件とする。
