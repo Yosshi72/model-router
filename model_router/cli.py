@@ -13,7 +13,7 @@ from .settings import (ConfigError, PROFILES, load_config, valid_model, update_c
 from .history import history, track, PERIODS
 from .context import DEFAULT_CONTEXT
 from .usage import DEFAULT_BUDGET
-from .routing import Decision, classify, choose, resolve
+from .routing import Decision, classify, choose, describe_rules, resolve
 
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parent if (PACKAGE.parent / "pyproject.toml").is_file() else PACKAGE
@@ -26,6 +26,8 @@ def main(argv=None):
     parser.add_argument("--version", action="version", version=load_version())
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("models", help="Codex CLI 同梱モデルと推論レベルを表示")
+    rules = commands.add_parser("rules", help="モデル選択の判定基準を表示")
+    rules.add_argument("--patterns", action="store_true", help="依頼文ルールの正規表現も表示")
     config = commands.add_parser("config", help="共通設定を管理")
     actions = config.add_subparsers(dest="action", required=True)
     actions.add_parser("show", help="現在の設定と適用値を表示")
@@ -63,6 +65,9 @@ def main(argv=None):
         if name in ("run", "chat"):
             command.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
+    if args.command == "rules":
+        print("\n".join(describe_rules(args.patterns)))
+        return 0
     if args.command == "completion":
         body = (PACKAGE / "completions" / "_mr").read_text(encoding="utf-8")
         print("function _mr {")

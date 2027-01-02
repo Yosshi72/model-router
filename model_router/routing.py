@@ -124,6 +124,28 @@ RULES = [
 ]
 
 
+def describe_rules(show_patterns=False):
+    yield "モデルの手動指定（--model）は、プロファイルに設定されたモデルより優先します。"
+    yield "プロファイルの判定順"
+    yield "  [manual] --profile の明示指定"
+    yield "  [startup] 起動時に依頼がなければプロジェクト既定、次に共通既定"
+    yield "  [conversation] 挨拶・感謝・相槌だけなら light"
+    yield "  [followup] 継続指示は直前のプロファイルを使用。参照先がなければ light。実装指示なら light を standard に変更"
+    yield ""
+    yield "依頼文のルール（上から最初に一致したものを採用）"
+    yield "  引用・コードブロック・ログを分類対象から分離し、エラーログの有無を保持します。"
+    yield "  エラーログがあり意味・説明などの質問でなければ command、documents、question を飛ばします。"
+    for profile, rule, reason, pattern in RULES:
+        yield f"  {profile} [{rule}] {reason}"
+        if show_patterns:
+            yield f"    {pattern}"
+    yield ""
+    yield "ルールに一致しない場合"
+    yield "  standard [error_log] エラーログがある"
+    yield "  standard [goal] /goal の依頼"
+    yield "  [fallback] プロジェクト既定、次に共通既定。分類不能時の deep は light に変更"
+
+
 @dataclass(frozen=True)
 class Decision:
     profile: str

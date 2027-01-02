@@ -1,11 +1,25 @@
+import io
 import unittest
 from unittest.mock import patch
 
 from model_router import cli
-from model_router.routing import classify, resolve
+from model_router.routing import RULES, classify, resolve
 
 
 class RoutingTests(unittest.TestCase):
+    def test_rules_list_classifier_order_and_optional_patterns_without_loading_config(self):
+        for args in ([], ["--patterns"]):
+            with self.subTest(args=args), patch("sys.stdout", new_callable=io.StringIO) as stdout, \
+                    patch.object(cli, "load_config", side_effect=AssertionError("Unexpected config read")):
+                self.assertEqual(cli.main(["rules", *args]), 0)
+            output = stdout.getvalue()
+            rule_lines = [line for line in output.splitlines() if line.startswith(("  light [", "  deep [", "  standard ["))]
+            expected = [f"  {profile} [{rule}] {reason}" for profile, rule, reason, _ in RULES]
+            self.assertEqual(rule_lines[:len(expected)], expected)
+            self.assertIn("[fallback]", output)
+            for _, _, _, pattern in RULES:
+                self.assertEqual(f"    {pattern}\n" in output, bool(args))
+
     def test_error_log_routing(self):
         report = (
             "tiktokのpick downloadを実行したらエラーになる．[SELECT] 候補 1019件\n"

@@ -9,6 +9,7 @@ subcommands=(
   'plan:モデルの選択結果を確認する'
   'run:依頼を分類して Codex を起動する'
   'models:同梱モデルと推論レベルを表示する'
+  'rules:モデル選択の判定基準を表示する'
   'config:共通設定を管理する'
   'doctor:設定と Codex CLI を確認する'
   'history:実行履歴を表示する'
@@ -55,6 +56,7 @@ case $words[1] in
     fi
     ;;
   (models) ;;
+  (rules) specs+=('--patterns[依頼文ルールの正規表現も表示する]') ;;
   (config)
     specs+=('1:操作:(show edit set reset)')
     if [[ $words[2] == set ]]; then
