@@ -1,4 +1,7 @@
 # ChatGPTからの引き継ぎ
+## v0.26.2
+保存済み会話の再開時に、Codex App Server の `thread/turns/list` から依頼と回答を古い順に表示する。旧サーバー向けに `thread/read` での取得も扱う。番号選択、ID 指定、`--last`、`/resume`、異常終了後の復旧で同じ再開処理を使う。モックと疑似端末で履歴の表示順と入力の継続を確認。Codex 実アカウントと Herdr での手動確認は未実施。
+
 ## v0.26.1
 Ubuntu 26.04 を CI のテスト行列に追加。Ubuntu 24.04 と macOS Intel を維持し、配布物の作成・公開は従来どおり Ubuntu 24.04 で1回だけ実施。pytest 173件・69サブテストと行列11通りの構成確認に成功。actionlint v1.7.12 は ubuntu-26.04 の未知ラベル警告のみ。GitHub 上での実行は未確認。
 

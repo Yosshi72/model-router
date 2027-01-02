@@ -228,6 +228,48 @@ class Server:
         remember_thread(None if thread.get("ephemeral") else self.thread)
         if not thread.get("ephemeral"):
             print(style(f"スレッド ID: {visible(self.thread)}", "dim"), flush=True)
+        if resume_id is not None:
+            self.show_thread_history(thread, cwd)
+
+    def history_pages(self, thread, cwd):
+        if turns := thread.get("turns"):
+            yield turns
+            return
+        params = {"threadId": self.thread, "sortDirection": "asc", "itemsView": "full", "limit": 20}
+        try:
+            page = self.request("thread/turns/list", params)
+        except ChatError:
+            if self.connection_lost:
+                raise
+            # Older servers can return history through thread/read.
+            stored = self.request("thread/read", {"threadId": self.thread, "includeTurns": True})["thread"]
+            self.check_resume(stored, self.thread, cwd)
+            yield stored["turns"]
+            return
+        while True:
+            yield page["data"]
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return
+            page = self.request("thread/turns/list", dict(params, cursor=cursor))
+
+    def show_thread_history(self, thread, cwd):
+        print(style("会話履歴", "dim"), flush=True)
+        try:
+            for turns in self.history_pages(thread, cwd):
+                for turn in turns:
+                    for item in turn["items"]:
+                        if item["type"] == "userMessage":
+                            lines = [part["text"] if part["type"] == "text" else "[画像]"
+                                     for part in item["content"] if part["type"] in ("text", "image", "localImage")]
+                            if text := "\n".join(lines):
+                                print("\n" + user_block(text, width()), flush=True)
+                        elif item["type"] == "agentMessage" and item["text"]:
+                            print("\n" + markdown(item["text"]), flush=True)
+        except ChatError:
+            if self.connection_lost:
+                raise
+            print(style("会話履歴を最後まで取得できませんでした", "warning"), flush=True)
 
     def context(self):
         last = (self.tokens.get("last") or {}).get("totalTokens")
